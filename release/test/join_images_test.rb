@@ -1,3 +1,4 @@
+require "tmpdir"
 require_relative "test_helper"
 require_relative "../scripts/join_images"
 
@@ -9,8 +10,9 @@ class JoinImagesTest < Minitest::Test
     JoinImages.target_tags(mode, image: IMAGE, candidate: CANDIDATE, version: "2026.11.2", tree: "9f8e7d")
   end
 
-  def test_release_gets_the_version_and_latest
-    assert_equal [ IMAGE, [ "#{IMAGE}:2026.11.2", "#{IMAGE}:latest" ] ], target_tags("release")
+  # latest comes after the job publish (tag_latest.rb).
+  def test_release_gets_only_the_version
+    assert_equal [ IMAGE, [ "#{IMAGE}:2026.11.2" ] ], target_tags("release")
   end
 
   def test_candidate_gets_the_hash_of_the_files
@@ -31,5 +33,25 @@ class JoinImagesTest < Minitest::Test
   def test_join_command_refuses_a_missing_platform
     error = assert_raises(ArgumentError) { JoinImages.join_command(IMAGE, [ "#{IMAGE}:latest" ], [ "aaa" ]) }
     assert_includes error.message, "1 digests, not 2"
+  end
+
+  def test_digests_are_the_names_of_the_files
+    Dir.mktmpdir do |folder|
+      File.write(File.join(folder, "aaa"), "")
+      File.write(File.join(folder, "bbb"), "")
+
+      assert_equal [ "aaa", "bbb" ], JoinImages.digests_in(folder).sort
+    end
+  end
+
+  # The download of the artifacts found no digest: the folder does not exist.
+  def test_missing_folder_gives_no_digest_and_the_error_of_the_platforms
+    Dir.mktmpdir do |folder|
+      digests = JoinImages.digests_in(File.join(folder, "digests"))
+
+      assert_empty digests
+      error = assert_raises(ArgumentError) { JoinImages.join_command(IMAGE, [ "#{IMAGE}:2026.11.2" ], digests) }
+      assert_includes error.message, "0 digests, not 2"
+    end
   end
 end
