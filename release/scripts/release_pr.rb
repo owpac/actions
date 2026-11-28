@@ -3,7 +3,8 @@
 # The workflow release-pr runs this script on main, after each push to main and each day. The
 # script finds the commits of main after the last release. If there are commits, it writes the
 # next version in VERSION. Then git-cliff writes all of CHANGELOG.md again, from the release tags
-# (cliff.toml). Then the script pushes the branch release, and opens or updates its pull request.
+# (the configuration of release/cliff.toml, see cliff.rb). Then the script pushes the branch
+# release, and opens or updates its pull request.
 #
 # A merge of the release pull request before its update can put a new commit of main into the
 # release. The next pull request puts this commit into the section of this release. Each section
@@ -14,11 +15,13 @@
 #
 # The script pushes and opens the pull request with the token of a GitHub App (GH_TOKEN, and the
 # credentials of the checkout). GitHub starts the checks of this pull request, like for a person.
-# APP_SLUG gives the slug of the App: the commit has the name of the App.
+# APP_SLUG gives the slug of the App: the commit has the name of the App. REPOSITORY and
+# PROJECT_NAME give the configuration of git-cliff (cliff.rb).
 #
 #   RELEASE_PR_DRY_RUN=1   print the version and the changelog, and change nothing
 require "time"
 require_relative "actions"
+require_relative "cliff"
 
 module ReleasePr
   UNRELEASED_VERSION = "0.0.0"
@@ -96,10 +99,11 @@ module ReleasePr
     false
   end
 
-  # Writes all of CHANGELOG.md again, from the release tags. The commits after the last release go
-  # into the section of version. A manual change of the file does not stay.
-  def write_changelog(version, run:)
-    run.call([ "git", "cliff", "--tag", version, "--output", "CHANGELOG.md" ])
+  # Writes all of CHANGELOG.md again, from the release tags, with the configuration of git-cliff at
+  # the path config. The commits after the last release go into the section of version. A manual
+  # change of the file does not stay.
+  def write_changelog(version, config:, run:)
+    run.call(Cliff.command(config, "--tag", version, "--output", "CHANGELOG.md"))
     File.write("CHANGELOG.md", add_blank_lines(File.read("CHANGELOG.md")))
   end
 
@@ -150,8 +154,8 @@ module ReleasePr
     end
 
     version = next_version(tags, now: Time.now)
-    cliff_arguments = [ *commit_range, "--tag", version, "--unreleased" ]
-    notes = run.call([ "git", "cliff", *cliff_arguments, "--strip", "all" ])
+    config = Cliff.config_from_environment
+    notes = run.call(Cliff.command(config, *commit_range, "--tag", version, "--unreleased", "--strip", "all"))
     if up_to_date?(version, run: run)
       say("the pull request of #{version} is up to date")
       return 0
@@ -163,7 +167,7 @@ module ReleasePr
     end
 
     File.write("VERSION", "#{version}\n")
-    write_changelog(version, run: run)
+    write_changelog(version, config: config, run: run)
 
     push_release_branch(version, run: run)
     open_or_update_pull_request(version, notes, run: run)

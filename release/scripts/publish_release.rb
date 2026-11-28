@@ -1,12 +1,14 @@
 # Tag the release commit, then publish the GitHub release.
 #
-# The notes of the release are the section of the version, and the image. git-cliff writes this
+# The notes of the release are the section of the version, and the image if the release has one.
+# IMAGE gives the image: if it is empty, the release has no image. git-cliff writes this
 # section after the tag, from the commits between the previous release tag and the tag of the
 # version. Thus a commit that came to main after the last update of the release pull request is in
 # the notes, also if CHANGELOG.md does not have it. If git-cliff gives no section for the version,
 # the notes use the section of CHANGELOG.md. The script can run again: it keeps a tag or a release
-# that exists.
+# that exists. REPOSITORY and PROJECT_NAME give the configuration of git-cliff (cliff.rb).
 require_relative "actions"
+require_relative "cliff"
 
 module PublishRelease
   PLATFORMS = "linux/amd64, linux/arm64"
@@ -32,9 +34,12 @@ module PublishRelease
   end
 
   # The notes of the GitHub release: the section of the version, then the image and its platforms.
+  # A release with no image (an empty image) has only the section.
   def release_notes(changelog, version:, image:)
     section = section_of_version(changelog, version)
     section = "Release #{version}." if section.empty?
+    return section if image.empty?
+
     "#{section}\n\nDocker image: `#{image}:#{version}` (#{PLATFORMS})"
   end
 
@@ -57,10 +62,10 @@ module PublishRelease
     Actions.log("Published the release #{version}.")
   end
 
-  # The changes of the newest release tag, from the git history (git-cliff). Empty if git-cliff
-  # fails.
-  def latest_changes(run:)
-    run.call([ "git", "cliff", "--latest", "--strip", "all" ])
+  # The changes of the newest release tag, from the git history (git-cliff, with the configuration
+  # at the path config). Empty if git-cliff fails.
+  def latest_changes(config:, run:)
+    run.call(Cliff.command(config, "--latest", "--strip", "all"))
   rescue Actions::CommandError => error
     Actions.warning("git-cliff did not write the changes of the release: #{error.stderr.strip}")
     ""
@@ -68,8 +73,8 @@ module PublishRelease
 
   # A changelog with the section of the version: the changes that git-cliff writes from the git
   # history. If these changes have no section for the version, the changelog of the release commit.
-  def changes_of_version(version, changelog:, run:)
-    changes = latest_changes(run: run)
+  def changes_of_version(version, changelog:, config:, run:)
+    changes = latest_changes(config: config, run: run)
     return changes unless section_of_version(changes, version).empty?
 
     Actions.warning("git-cliff gave no section for #{version}: the notes use the section of CHANGELOG.md.")
@@ -78,9 +83,10 @@ module PublishRelease
 
   # Tags the release commit, then publishes the release. git-cliff reads the tag of the version:
   # the tag comes first.
-  def release(version:, commit:, image:, changelog:, run:)
+  def release(version:, commit:, image:, changelog:, config:, run:)
     tag_commit(version, commit, run: run)
-    notes = release_notes(changes_of_version(version, changelog: changelog, run: run), version: version, image: image)
+    changes = changes_of_version(version, changelog: changelog, config: config, run: run)
+    notes = release_notes(changes, version: version, image: image)
     publish(version, notes, run: run)
   end
 
@@ -88,8 +94,9 @@ module PublishRelease
     release(
       version: Actions.read_environment("VERSION"),
       commit: Actions.read_environment("COMMIT"),
-      image: Actions.read_environment("IMAGE"),
+      image: ENV.fetch("IMAGE", ""),
       changelog: File.read("CHANGELOG.md"),
+      config: Cliff.config_from_environment,
       run: Actions.runner
     )
     0

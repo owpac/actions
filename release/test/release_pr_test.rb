@@ -91,9 +91,9 @@ class ReleasePrTest < Minitest::Test
           ""
         end
 
-        ReleasePr.write_changelog("2026.11.3", run: run)
+        ReleasePr.write_changelog("2026.11.3", config: "/tmp/cliff.toml", run: run)
 
-        assert_equal [ [ "git", "cliff", "--tag", "2026.11.3", "--output", "CHANGELOG.md" ] ], calls
+        assert_equal [ [ "git", "cliff", "--config", "/tmp/cliff.toml", "--tag", "2026.11.3", "--output", "CHANGELOG.md" ] ], calls
         assert_equal "# Changelog\n\n## [2026.11.2]\n- a\n- late commit\n\n## [2026.11.1]\n- b\n", File.read("CHANGELOG.md")
       end
     end

@@ -39,6 +39,12 @@ class PublishReleaseTest < Minitest::Test
     assert notes.start_with?("### Bug fixes\n\n- correct the list\n\n")
   end
 
+  def test_notes_of_a_release_with_no_image_give_only_the_section
+    notes = PublishRelease.release_notes(CHANGELOG, version: "2026.11.2", image: "")
+
+    assert_equal "### Features\n\n- add the menu", notes
+  end
+
   def test_notes_of_a_version_with_no_section
     notes = PublishRelease.release_notes(CHANGELOG, version: "2026.11.9", image: IMAGE)
 
@@ -73,13 +79,14 @@ class PublishReleaseTest < Minitest::Test
     assert_equal [ "gh", "release", "create", "2026.11.2", "--verify-tag", "--title", "2026.11.2", "--notes", "notes" ], @runner.calls.last
   end
 
-  GIT_CLIFF = [ "git", "cliff", "--latest", "--strip", "all" ]
+  CONFIG = "/tmp/cliff.toml"
+  GIT_CLIFF = [ "git", "cliff", "--config", CONFIG, "--latest", "--strip", "all" ]
 
   def release
     @runner.fail([ "git", "rev-parse" ])
     @runner.fail([ "gh", "release", "view" ], "release not found")
     @output = standard_output do
-      PublishRelease.release(version: "2026.11.2", commit: "a1b2c3", image: IMAGE, changelog: CHANGELOG, run: @runner)
+      PublishRelease.release(version: "2026.11.2", commit: "a1b2c3", image: IMAGE, changelog: CHANGELOG, config: CONFIG, run: @runner)
     end
     @runner.calls.last.last
   end
