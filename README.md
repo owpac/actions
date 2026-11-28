@@ -39,7 +39,7 @@ To stop the releases, convert the release pull request to a draft. `release-merg
 5. Allow the squash merge in the settings of the repository. `release-merge.yml` merges with a squash.
 6. Remove `cliff.toml`, if the project has one. The template [`release/cliff.toml`](release/cliff.toml) gives the configuration of git-cliff.
 
-After the first release of a Docker image, give the repository the role Admin on the package of the candidates (package settings, Manage Actions access). If not, the job cleanup cannot delete the candidates.
+The job cleanup deletes the old candidates. If it gets HTTP 404 on a delete, give the repository the role Admin on the package of the candidates (package settings, Manage Actions access). A package that a workflow of the repository made already gives this role to the repository (test of 2026-11-28).
 
 The owner and the name of the repository must be lowercase: GHCR accepts only lowercase names, and the name of the image is `ghcr.io/<owner>/<repository>`.
 
