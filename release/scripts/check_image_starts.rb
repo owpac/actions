@@ -2,8 +2,8 @@
 #
 # The jobs build run this check on the image of each platform, before they push it: an image that
 # does not start never gets a tag. The container starts as in a real installation: a bridge
-# network and the port 3000. The services of the job (for example PostgreSQL) are on the runner:
-# the container finds them at host.docker.internal.
+# network and the port 3000. The services of the job are on the runner: the container finds them
+# at host.docker.internal.
 #
 # The script checks the image 2 times. GET /up of Rails reads no database and does not check
 # Solid Queue: an image can answer, then stop. For example, Solid Queue in Puma stops Puma if its
@@ -12,8 +12,14 @@
 #
 # Environment:
 #   IMAGE_REFERENCE         the image to start, already in Docker
-#   CONTAINER_ENVIRONMENT   the variables of the container, one KEY=value on each line. The value
-#                           <random> gives a new random value, for example for SECRET_KEY_BASE.
+#   START_DATABASE_URL      the URL of a PostgreSQL database, with no query (optional). The
+#                           container gets DATABASE_URL, and CACHE_DATABASE_URL, QUEUE_DATABASE_URL
+#                           and CABLE_DATABASE_URL: the same URL with the suffixes _cache, _queue
+#                           and _cable (the databases of Solid Cache, Solid Queue and Solid Cable).
+#   CONTAINER_ENVIRONMENT   the other variables of the container, one KEY=value on each line. The
+#                           value <random> gives a new random value, for example for
+#                           SECRET_KEY_BASE. A line replaces a variable of START_DATABASE_URL with
+#                           the same name.
 #   START_TIMEOUT_SECONDS   the time limit of the start (default 180)
 #   STABLE_SECONDS          the time between the first answer and the 2nd check (default 15)
 require "net/http"
@@ -29,6 +35,13 @@ module CheckImageStarts
   DEFAULT_STABLE_SECONDS = 15
   REQUEST_TIMEOUT_SECONDS = 5
   PAUSE_SECONDS = 2
+  # The variables of the databases of a Rails app, and the suffix of the name of each database.
+  DATABASE_SUFFIXES = {
+    "DATABASE_URL" => "",
+    "CACHE_DATABASE_URL" => "_cache",
+    "QUEUE_DATABASE_URL" => "_queue",
+    "CABLE_DATABASE_URL" => "_cable"
+  }.freeze
 
   module_function
 
@@ -39,6 +52,20 @@ module CheckImageStarts
       value = SecureRandom.hex(64) if value == RANDOM_VALUE
       "#{name}=#{value}"
     end
+  end
+
+  # The lines of the variables of the databases, for the URL of the primary database. Empty if
+  # the URL is empty.
+  def database_lines(database_url)
+    return [] if database_url.empty?
+
+    DATABASE_SUFFIXES.map { |name, suffix| "#{name}=#{database_url}#{suffix}" }
+  end
+
+  # The lines with one line for each name. A later line replaces an earlier line with the same
+  # name, at the position of the earlier line.
+  def unique_lines(lines)
+    lines.to_h { |line| line.split("=", 2) }.map { |name, value| "#{name}=#{value}" }
   end
 
   # Waits until the check passes. Returns :healthy, :stopped if the container stopped, or :timeout.
@@ -97,7 +124,8 @@ module CheckImageStarts
     timeout_seconds = Integer(ENV.fetch("START_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS))
     stable_seconds = Integer(ENV.fetch("STABLE_SECONDS", DEFAULT_STABLE_SECONDS))
     env_file = File.join(Actions.read_environment("RUNNER_TEMP"), "container.env")
-    File.write(env_file, environment_lines(ENV.fetch("CONTAINER_ENVIRONMENT", "")).join("\n") + "\n")
+    lines = database_lines(ENV.fetch("START_DATABASE_URL", "")) + environment_lines(ENV.fetch("CONTAINER_ENVIRONMENT", ""))
+    File.write(env_file, unique_lines(lines).join("\n") + "\n")
 
     Actions.run([
       "docker", "run", "--detach", "--name", CONTAINER_NAME, "--publish", "#{PORT}:#{PORT}",

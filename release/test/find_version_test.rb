@@ -68,6 +68,57 @@ class FindVersionTest < Minitest::Test
     assert_equal "check", FindVersion.find_pull_request_mode("release", "someone/example", repository: REPOSITORY)
   end
 
+  def test_globs_match_as_the_filter_paths_of_github
+    expected_matches = {
+      [ "Dockerfile", "Dockerfile" ] => true,
+      [ "Dockerfile", "docker/Dockerfile" ] => false,
+      [ "vendor/**", "vendor/gems/a/b.rb" ] => true,
+      [ "vendor/**", "vendors/a.rb" ] => false,
+      [ "db/*_schema.rb", "db/queue_schema.rb" ] => true,
+      [ "db/*_schema.rb", "db/schema.rb" ] => false,
+      [ "db/*_schema.rb", "db/old/queue_schema.rb" ] => false,
+      [ ".github/workflows/release*.yml", ".github/workflows/release-pr.yml" ] => true,
+      [ ".github/workflows/release*.yml", ".github/workflows/ci.yml" ] => false,
+      [ "docs/**/*.md", "docs/a.md" ] => true,
+      [ "docs/**/*.md", "docs/a/b/c.md" ] => true,
+      [ "config/?.yml", "config/a.yml" ] => true,
+      [ "config/?.yml", "config/ab.yml" ] => false,
+      [ "a.b", "axb" ] => false
+    }
+
+    expected_matches.each do |(glob, file), expected|
+      assert_equal expected, FindVersion.glob_pattern(glob).match?(file), "#{glob} and #{file}"
+    end
+  end
+
+  def test_globs_of_the_input_ignore_the_empty_lines_and_the_comments
+    assert_equal [ "app/assets/**", "lib/tasks/*.rake" ], FindVersion.parse_globs("  app/assets/**\n\n# the tasks\nlib/tasks/*.rake\n")
+  end
+
+  def test_pull_request_that_changes_a_file_of_the_image_builds_it
+    output = standard_output { @mode = FindVersion.filter_check([ "app/models/a.rb", "Gemfile.lock" ], FindVersion::IMAGE_FILES) }
+
+    assert_equal "check", @mode
+    assert_includes output, "Gemfile.lock"
+  end
+
+  def test_pull_request_that_changes_no_file_of_the_image_builds_nothing
+    standard_output { @mode = FindVersion.filter_check([ "app/models/a.rb", "README.md" ], FindVersion::IMAGE_FILES) }
+
+    assert_equal "none", @mode
+  end
+
+  def test_globs_of_the_input_add_files_of_the_image
+    globs = FindVersion::IMAGE_FILES + FindVersion.parse_globs("app/assets/**")
+    standard_output { @mode = FindVersion.filter_check([ "app/assets/a.css" ], globs) }
+
+    assert_equal "check", @mode
+  end
+
+  def test_release_with_no_image_pushes_nothing
+    assert_equal FindVersion::BuildTarget.new(package: "", push: false), FindVersion.find_build_target("release", image: "", candidate: "")
+  end
+
   def test_build_target_of_each_mode
     expected_targets = {
       "release" => FindVersion::BuildTarget.new(package: "ghcr.io/owpac/example", push: true),

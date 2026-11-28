@@ -69,6 +69,27 @@ class CheckImageStartsTest < Minitest::Test
     assert_equal [ "DATABASE_URL=postgres://a:b@host:5432/db?x=1", "BASE_URL=http://localhost:3000" ], lines
   end
 
+  def test_database_url_gives_the_4_databases_of_rails
+    lines = CheckImageStarts.database_lines("postgres://release:start-test@host.docker.internal:5432/release_production")
+
+    assert_equal [
+      "DATABASE_URL=postgres://release:start-test@host.docker.internal:5432/release_production",
+      "CACHE_DATABASE_URL=postgres://release:start-test@host.docker.internal:5432/release_production_cache",
+      "QUEUE_DATABASE_URL=postgres://release:start-test@host.docker.internal:5432/release_production_queue",
+      "CABLE_DATABASE_URL=postgres://release:start-test@host.docker.internal:5432/release_production_cable"
+    ], lines
+  end
+
+  def test_no_database_url_gives_no_line
+    assert_empty CheckImageStarts.database_lines("")
+  end
+
+  def test_later_line_replaces_the_variable_at_its_position
+    lines = CheckImageStarts.unique_lines([ "DATABASE_URL=postgres://a", "QUEUE_DATABASE_URL=postgres://b", "DATABASE_URL=postgres://c", "BASE_URL=x=y" ])
+
+    assert_equal [ "DATABASE_URL=postgres://c", "QUEUE_DATABASE_URL=postgres://b", "BASE_URL=x=y" ], lines
+  end
+
   def test_random_value_is_new_and_long
     lines = CheckImageStarts.environment_lines("SECRET_KEY_BASE=<random>")
 

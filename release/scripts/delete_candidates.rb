@@ -22,8 +22,8 @@
 # in a separate package: the script cannot delete a release.
 #
 # The job cleanup and the runs of the release pull request share the concurrency group
-# release-candidates of release.yml. No candidate build pushes between the list of the versions and
-# the delete of the package.
+# release-candidates of release-docker.yml. No candidate build pushes between the list of the
+# versions and the delete of the package.
 require "json"
 require "time"
 require_relative "actions"
