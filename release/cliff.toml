@@ -17,11 +17,13 @@ header = """
 
 The changes of each release of @PROJECT_NAME@. The workflow release-pr writes this file.
 """
-# The HTML comment in each group name gives the order of the groups: striptags removes it.
+# The title of a release is "v" and the version, with no date: the version gives the year and the
+# month, and GitHub gives the date of each release. The tags have no "v". The HTML comment in each
+# group name gives the order of the groups: striptags removes it.
 # A breaking change ("feat(docker)!:" or a "BREAKING CHANGE:" footer) starts with **Breaking:**.
 body = """
 {% if version %}\
-## [{{ version }}](https://github.com/@REPOSITORY@/releases/tag/{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+## [v{{ version }}](https://github.com/@REPOSITORY@/releases/tag/{{ version }})
 {% else %}\
 ## Unreleased
 {% endif %}\

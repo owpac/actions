@@ -23,13 +23,14 @@ module PublishRelease
   module_function
 
   # The section of a version in the changelog, without its title: the lines between the title of
-  # the version and the next title of a version.
+  # the version and the next title of a version. The title is "## [v<version>]", or "## [<version>]"
+  # in a changelog of an older template.
   def section_of_version(changelog, version)
-    title = "## [#{version}]"
+    title = /\A## \[v?#{Regexp.escape(version)}\]/
     section_lines = []
     in_section = false
     changelog.each_line(chomp: true) do |line|
-      if line.start_with?(title)
+      if line.match?(title)
         in_section = true
       elsif in_section && line.start_with?("## ")
         break

@@ -61,14 +61,15 @@ class CliffRenderTest < Minitest::Test
 
   # The section of version in text, up to the next section.
   def section(text, version)
-    text[/^## \[#{Regexp.escape(version)}\].*?(?=^## |\z)/m]
+    text[/^## \[v#{Regexp.escape(version)}\].*?(?=^## |\z)/m]
   end
 
   def test_first_release_lists_all_its_commits
     with_repository do |repository, _after_sha|
       text = changelog(repository)
 
-      assert_includes text, "## [2026.11.1](https://github.com/owpac/example/releases/tag/2026.11.1)"
+      # The title has "v" and the version, with no date.
+      assert_match %r{^## \[v2026\.11\.1\]\(https://github\.com/owpac/example/releases/tag/2026\.11\.1\)$}, text
       assert_includes text, "### Features\n\n- add the menu\n"
       assert_includes text, "### Bug fixes\n\n- correct the list ([#3](https://github.com/owpac/example/pull/3))\n"
       assert_includes text, "### Other\n\n- start the project\n"

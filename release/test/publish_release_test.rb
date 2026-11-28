@@ -36,6 +36,14 @@ class PublishReleaseTest < Minitest::Test
     assert_equal "### Features\n\n- add the menu\n\nDocker image: `ghcr.io/owpac/example:2026.11.2` (linux/amd64, linux/arm64)", notes
   end
 
+  # The title of the template: "v" before the version.
+  def test_notes_read_the_title_with_a_v
+    changelog = "## [v2026.11.10](https://example.com/2026.11.10)\n\n- b\n\n## [v2026.11.1](https://example.com/2026.11.1)\n\n- a\n"
+
+    assert_equal "- a", PublishRelease.section_of_version(changelog, "2026.11.1")
+    assert_equal "- b", PublishRelease.section_of_version(changelog, "2026.11.10")
+  end
+
   def test_notes_of_the_last_section_stop_at_the_end
     notes = PublishRelease.release_notes(CHANGELOG, version: "2026.11.1", image: IMAGE, repository: REPOSITORY)
 
