@@ -51,6 +51,19 @@ class CliffTest < Minitest::Test
     assert_empty Cliff.range_after("", "HEAD")
   end
 
+  def test_range_of_a_release_starts_at_the_previous_release
+    assert_equal [ "2026.11.1..2026.11.2" ], Cliff.release_range("2026.11.1", "abc", "2026.11.2")
+  end
+
+  def test_range_of_the_first_release_starts_after_the_sha
+    assert_equal [ "abc..HEAD" ], Cliff.release_range(nil, "abc", "HEAD")
+    assert_empty Cliff.release_range(nil, "", "HEAD")
+  end
+
+  def test_changelog_link_gives_the_file_at_the_reference
+    assert_equal "[CHANGELOG.md](https://github.com/owpac/example/blob/2026.11.1/CHANGELOG.md)", Cliff.changelog_link("owpac/example", "2026.11.1")
+  end
+
   def test_unknown_placeholder_is_an_error
     error = assert_raises(ArgumentError) { Cliff.fill("@PROJECT_NAME@ @OWNER@", name: "Example", repository: "owpac/example") }
     assert_includes error.message, "@OWNER@"

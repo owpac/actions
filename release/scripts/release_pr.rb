@@ -18,21 +18,19 @@
 # APP_SLUG gives the slug of the App: the commit has the name of the App. REPOSITORY, PROJECT_NAME
 # and FIRST_RELEASE_AFTER_SHA give the configuration of git-cliff (cliff.rb).
 #
-# GitHub refuses the body of a pull request with more than 65536 characters. If the notes make the
-# body too long, the body gives a link to CHANGELOG.md of the branch release.
-#
 #   RELEASE_PR_DRY_RUN=1   print the version and the changelog, and change nothing
 require "time"
 require_relative "actions"
 require_relative "cliff"
+require_relative "release_tags"
 
 module ReleasePr
   UNRELEASED_VERSION = "0.0.0"
   RELEASE_COMMIT_PREFIX = "chore: release "
   RELEASE_BRANCH = "release"
-  VERSION_PATTERN = /\A(\d{4})\.(\d+)\.(\d+)\z/
-  # The limit of GitHub for the body of a pull request, in characters. The script compares the
-  # bytes: a character has 1 byte or more.
+  # GitHub refuses the body of a pull request with more than 65536 characters. The script compares
+  # the bytes: a character has 1 byte or more. A longer body gives a link to CHANGELOG.md of the
+  # branch release in place of the notes.
   PULL_REQUEST_BODY_LIMIT = 65_536
   RECOVERY_HELP = "https://github.com/owpac/actions#recover-a-failed-release"
   PULL_REQUEST_HELP = <<~TEXT.strip
@@ -47,44 +45,30 @@ module ReleasePr
     Actions.log("release-pr: #{message}")
   end
 
-  # The numbers of a version YYYY.M.N, to sort the versions. Raises ArgumentError for another text.
-  def version_key(version)
-    match = VERSION_PATTERN.match(version)
-    raise ArgumentError, "Not a version YYYY.M.N: #{version.inspect}" if match.nil?
-
-    match.captures.map(&:to_i)
-  end
-
-  # The highest version in the tags, or nil. The other tags have no effect.
-  def last_release(tags)
-    tags.grep(VERSION_PATTERN).max_by { |tag| version_key(tag) }
-  end
-
-  # The lowest version in the tags, or nil.
-  def first_release(tags)
-    tags.grep(VERSION_PATTERN).min_by { |tag| version_key(tag) }
+  # True if the commit after_sha is an ancestor of limit.
+  def ancestor?(after_sha, limit, run:)
+    run.call([ "git", "merge-base", "--is-ancestor", after_sha, limit ])
+    true
+  rescue Actions::CommandError
+    false
   end
 
   # Raises ArgumentError if the commit after_sha is not before the first release tag (or before
-  # HEAD, with no release tag). The range after_sha..HEAD must have all the releases: the commit of
-  # the first release must come after after_sha. A commit is its own ancestor: the function also
-  # refuses the commit of the limit.
+  # HEAD, with no release tag). The range after_sha..HEAD must have all the releases. A commit is
+  # its own ancestor: the function also refuses the commit of the limit.
   def check_first_release_after_sha(after_sha, tags, run:)
-    limit = first_release(tags) || "HEAD"
-    error = "The commit #{after_sha} of the input first-release-after-sha is not before #{limit}: give a commit before the first release."
-    begin
-      run.call([ "git", "merge-base", "--is-ancestor", after_sha, limit ])
-    rescue Actions::CommandError
-      raise ArgumentError, error
-    end
-    raise ArgumentError, error if run.call([ "git", "rev-parse", "#{limit}^{commit}" ]).casecmp?(after_sha)
+    limit = ReleaseTags.oldest(tags) || "HEAD"
+    before_limit = ancestor?(after_sha, limit, run: run) && !run.call([ "git", "rev-parse", "#{limit}^{commit}" ]).casecmp?(after_sha)
+    return if before_limit
+
+    raise ArgumentError, "The commit #{after_sha} of the input first-release-after-sha is not before #{limit}: give a commit before the first release."
   end
 
   # The version of the next release: the month in UTC, and the next number in this month.
   def next_version(tags, now:)
     utc_now = now.getutc
     month = "#{utc_now.year}.#{utc_now.month}"
-    numbers_of_month = tags.grep(VERSION_PATTERN).select { |tag| tag.start_with?("#{month}.") }.map { |tag| version_key(tag).last }
+    numbers_of_month = ReleaseTags.sorted(tags).select { |tag| tag.start_with?("#{month}.") }.map { |tag| ReleaseTags.version_key(tag).last }
     "#{month}.#{(numbers_of_month.max || 0) + 1}"
   end
 
@@ -161,8 +145,8 @@ module ReleasePr
     return body if body.bytesize <= PULL_REQUEST_BODY_LIMIT
 
     say("the body has #{body.bytesize} bytes, more than #{PULL_REQUEST_BODY_LIMIT}: the pull request gives a link to CHANGELOG.md")
-    changelog_url = "https://github.com/#{repository}/blob/#{RELEASE_BRANCH}/CHANGELOG.md"
-    "#{help}\n\nThe notes are too long for the pull request: read [CHANGELOG.md](#{changelog_url}) of the branch #{RELEASE_BRANCH}.\n"
+    link = Cliff.changelog_link(repository, RELEASE_BRANCH)
+    "#{help}\n\nThe notes are too long for the pull request: read #{link} of the branch #{RELEASE_BRANCH}.\n"
   end
 
   # Opens the release pull request, or updates the open one.
@@ -180,7 +164,7 @@ module ReleasePr
   def main
     run = Actions.runner
     current = File.read("VERSION").strip
-    tags = run.call([ "git", "tag", "--list" ]).lines(chomp: true)
+    tags = ReleaseTags.from_git(run: run)
     # The merge of the release pull request: the workflow release publishes this version now.
     if current != UNRELEASED_VERSION && !tags.include?(current)
       say("the release #{current} has no tag yet: the workflow release publishes it. If the release failed, read #{RECOVERY_HELP}")
@@ -189,12 +173,9 @@ module ReleasePr
 
     after_sha = Cliff.first_release_after_sha_from_environment
     check_first_release_after_sha(after_sha, tags, run: run) unless after_sha.empty?
-    # All of CHANGELOG.md starts after after_sha. The commits of a release come after the previous
-    # release tag: after_sha changes only the first release.
-    changelog_range = Cliff.range_after(after_sha, "HEAD")
-    last = last_release(tags)
+    last = ReleaseTags.newest(tags)
     last_name = last.nil? ? "(none)" : last
-    commit_range = last.nil? ? changelog_range : [ "#{last}..HEAD" ]
+    commit_range = Cliff.release_range(last, after_sha, "HEAD")
     subjects = run.call([ "git", "log", "--format=%s", *commit_range ]).lines(chomp: true)
     unless commits_to_release?(subjects)
       say("no commit after the release #{last_name}: no release pull request")
@@ -202,7 +183,7 @@ module ReleasePr
     end
 
     version = next_version(tags, now: Time.now)
-    config = Cliff.config_from_environment
+    config = Cliff.config_from_environment(first_release_after_sha: after_sha)
     notes = run.call(Cliff.command(config, *commit_range, "--tag", version, "--unreleased", "--strip", "all"))
     if up_to_date?(version, run: run)
       say("the pull request of #{version} is up to date")
@@ -215,7 +196,8 @@ module ReleasePr
     end
 
     File.write("VERSION", "#{version}\n")
-    write_changelog(version, config: config, range: changelog_range, run: run)
+    # All of CHANGELOG.md starts after after_sha.
+    write_changelog(version, config: config, range: Cliff.range_after(after_sha, "HEAD"), run: run)
 
     push_release_branch(version, run: run)
     open_or_update_pull_request(version, notes, repository: Actions.read_environment("REPOSITORY"), run: run)

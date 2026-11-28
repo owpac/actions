@@ -27,10 +27,9 @@
 require "json"
 require "time"
 require_relative "actions"
+require_relative "release_tags"
 
 module DeleteCandidates
-  # The tags of the releases: the versions YYYY.M.N. The other tags have no effect.
-  RELEASE_TAG_PATTERN = /\A\d{4}\.\d+\.\d+\z/
   # The git format of a tag: its name, the tree and the commit date of its commit. A light tag
   # gives %(tree), an annotated tag gives %(*tree).
   TAG_FORMAT = "%(refname:strip=2)%09%(tree)%(*tree)%09%(committerdate:iso-strict)%(*committerdate:iso-strict)"
@@ -62,7 +61,7 @@ module DeleteCandidates
     lines = run.call([ "git", "for-each-ref", "--format=#{TAG_FORMAT}", "refs/tags" ]).lines(chomp: true)
     lines.filter_map do |line|
       name, tree, committed_at = line.split("\t")
-      next unless RELEASE_TAG_PATTERN.match?(name)
+      next unless ReleaseTags::PATTERN.match?(name)
 
       if tree.to_s.empty? || committed_at.to_s.empty?
         Actions.warning("The tag #{name} does not point to a commit: the cleanup ignores it.")

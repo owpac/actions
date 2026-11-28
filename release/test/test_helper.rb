@@ -23,6 +23,11 @@ class FakeRunner
     respond(prefix, Actions::CommandError.new(prefix, stderr))
   end
 
+  # The calls that start with prefix.
+  def calls_with(prefix)
+    @calls.select { |command| command.first(prefix.size) == prefix }
+  end
+
   def call(command)
     @calls << command
     matching_prefixes = @responses.keys.select { |prefix| command.first(prefix.size) == prefix }

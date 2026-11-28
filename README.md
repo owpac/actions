@@ -15,7 +15,7 @@ The workflows give these releases:
 | [`release-merge.yml`](.github/workflows/release-merge.yml) | Merges the release pull request, if all its checks pass. |
 | [`release-docker.yml`](.github/workflows/release-docker.yml) | Builds, starts and releases the Docker image of a Rails project, with PostgreSQL or SQLite. |
 
-The Ruby scripts of [`release/scripts`](release/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the GitHub runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow.
+The Ruby scripts of [`release/scripts`](release/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the GitHub runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow. [`release/README.md`](release/README.md) tells how the jobs and the scripts work.
 
 ## How a release works
 

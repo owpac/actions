@@ -43,10 +43,25 @@ module Cliff
     first_release_after_sha(ENV.fetch("FIRST_RELEASE_AFTER_SHA", ""))
   end
 
-  # The range of commits for git-cliff: the commits after after_sha up to last, or no range if
-  # after_sha is empty. Each release tag comes after after_sha: the range has all the releases.
+  # The range of commits for git-cliff: the commits after after_sha up to last, or no range (all the
+  # commits) if after_sha is empty. Each release tag comes after after_sha: the range has all the
+  # releases.
   def range_after(after_sha, last)
     after_sha.empty? ? [] : [ "#{after_sha}..#{last}" ]
+  end
+
+  # The range of commits of one release, up to last: the commits after the previous release tag.
+  # With no previous release tag, the range of the first release (range_after). git-cliff reads
+  # the previous release tag at the start of a range: the line of the older history shows only in
+  # the first release.
+  def release_range(previous, after_sha, last)
+    previous ? [ "#{previous}..#{last}" ] : range_after(after_sha, last)
+  end
+
+  # A Markdown link to CHANGELOG.md of the GitHub repository (owner/name), at the git reference ref.
+  # The body guards of the scripts give it in place of notes that are too long.
+  def changelog_link(repository, ref)
+    "[CHANGELOG.md](https://github.com/#{repository}/blob/#{ref}/CHANGELOG.md)"
   end
 
   # The template with the name of the project, its repository and the input
@@ -68,16 +83,11 @@ module Cliff
   end
 
   # Writes the configuration of the project from the environment of the workflow, and returns its
-  # path.
-  def config_from_environment
+  # path. first_release_after_sha is the value of first_release_after_sha_from_environment.
+  def config_from_environment(first_release_after_sha:)
     repository = Actions.read_environment("REPOSITORY")
     name = project_name(ENV.fetch("PROJECT_NAME", ""), repository)
-    write_config(
-      Actions.read_environment("RUNNER_TEMP"),
-      name: name,
-      repository: repository,
-      first_release_after_sha: first_release_after_sha_from_environment
-    )
+    write_config(Actions.read_environment("RUNNER_TEMP"), name: name, repository: repository, first_release_after_sha: first_release_after_sha)
   end
 
   # The git-cliff command with the configuration of the project.

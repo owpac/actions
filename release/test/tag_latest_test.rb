@@ -19,7 +19,7 @@ class TagLatestTest < Minitest::Test
   end
 
   def copies
-    @runner.calls.select { |call| call.first(4) == CREATE }
+    @runner.calls_with(CREATE)
   end
 
   def test_latest_gets_the_digest_of_the_newest_version

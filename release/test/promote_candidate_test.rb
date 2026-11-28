@@ -26,18 +26,19 @@ class PromoteCandidateTest < Minitest::Test
     @ready
   end
 
-  # The output of docker buildx imagetools inspect --format '{{json .Image}}' for an index of 2
-  # platforms, with the tree label of each platform.
-  def version_image_with_trees(amd64_tree, arm64_tree)
-    configs = {
-      "linux/amd64" => { "architecture" => "amd64", "config" => { "Labels" => { PromoteCandidate::TREE_LABEL => amd64_tree } } },
-      "linux/arm64" => { "architecture" => "arm64", "config" => { "Labels" => { PromoteCandidate::TREE_LABEL => arm64_tree } } }
-    }
+  # The configuration of an image with the tree label.
+  def config(tree)
+    { "config" => { "Labels" => { PromoteCandidate::TREE_LABEL => tree } } }
+  end
+
+  # The output of docker buildx imagetools inspect --format '{{json .Image}}' for the version: one
+  # configuration for each platform of an index.
+  def version_image(configs)
     @runner.respond(INSPECT_TREES, JSON.generate(configs))
   end
 
   def copies
-    @runner.calls.select { |call| call.first(4) == CREATE }
+    @runner.calls_with(CREATE)
   end
 
   def test_first_release_of_a_package_builds_the_image
@@ -69,7 +70,7 @@ class PromoteCandidateTest < Minitest::Test
   # A build pushed the version, then the job publish failed. The candidate has another digest: the
   # new run must not copy it over the version.
   def test_version_with_the_files_of_the_release_is_kept
-    version_image_with_trees(TREE, TREE)
+    version_image("linux/amd64" => config(TREE), "linux/arm64" => config(TREE))
 
     assert promote
     assert_empty copies
@@ -77,14 +78,14 @@ class PromoteCandidateTest < Minitest::Test
   end
 
   def test_image_of_one_platform_with_the_files_of_the_release_is_kept
-    @runner.respond(INSPECT_TREES, JSON.generate({ "config" => { "Labels" => { PromoteCandidate::TREE_LABEL => TREE } } }))
+    version_image(config(TREE))
 
     assert promote
   end
 
   # A release did not complete, then a new release got the same number with other files.
   def test_version_with_other_files_is_replaced_with_a_warning
-    version_image_with_trees("0a1b2c", "0a1b2c")
+    version_image("linux/amd64" => config("0a1b2c"), "linux/arm64" => config("0a1b2c"))
 
     assert promote
     assert_equal [ CREATE + [ "--tag", VERSION_IMAGE, "#{CANDIDATE}:tree-9f8e7d" ] ], copies
@@ -92,7 +93,7 @@ class PromoteCandidateTest < Minitest::Test
   end
 
   def test_version_with_one_platform_of_other_files_is_replaced
-    version_image_with_trees(TREE, nil)
+    version_image("linux/amd64" => config(TREE), "linux/arm64" => config(nil))
 
     assert promote
     assert_includes @output, "has the files 9f8e7d, (no label), not 9f8e7d"
@@ -108,24 +109,19 @@ class PromoteCandidateTest < Minitest::Test
     assert_empty copies
   end
 
-  # The registry can refuse to read a package that does not exist: the first build makes the image.
-  def test_error_of_the_registry_for_a_new_package_builds_the_image
-    @runner.fail(INSPECT_TREES, "ERROR: denied: requested access to the resource is denied")
-    @runner.fail(INSPECT + [ "#{IMAGE}:latest" ], "denied")
+  # A package that does not exist gives "not found" too (test of 2026-11-28): the first build
+  # makes the image.
+  def test_package_that_does_not_exist_builds_the_first_image
+    @runner.fail(INSPECT + [ "#{IMAGE}:latest" ], "ERROR: #{IMAGE}:latest: not found\n")
 
     refute promote
     assert_empty copies
-    assert_includes @output, "::warning::The registry did not give #{VERSION_IMAGE}, and #{IMAGE} has no release"
+    assert_includes @output, "has no release yet"
   end
 
   # The attestations of the index have the platform unknown/unknown and no label.
   def test_attestations_are_not_images_of_the_release
-    configs = {
-      "linux/amd64" => { "config" => { "Labels" => { PromoteCandidate::TREE_LABEL => TREE } } },
-      "unknown/unknown" => { "config" => {} },
-      "linux/arm64" => { "config" => { "Labels" => { PromoteCandidate::TREE_LABEL => TREE } } }
-    }
-    @runner.respond(INSPECT_TREES, JSON.generate(configs))
+    version_image("linux/amd64" => config(TREE), "unknown/unknown" => { "config" => {} }, "linux/arm64" => config(TREE))
 
     assert promote
     assert_empty copies

@@ -1,25 +1,23 @@
 # Tag the release commit, then publish the GitHub release.
 #
-# The notes of the release are the section of the version, and the image if the release has one.
-# IMAGE gives the image: if it is empty, the release has no image. git-cliff writes this
-# section after the tag, from the commits between the previous release tag and the tag of the
-# version. Thus a commit that came to main after the last update of the release pull request is in
-# the notes, also if CHANGELOG.md does not have it. If git-cliff gives no section for the version,
-# the notes use the section of CHANGELOG.md of the release commit (COMMIT), not of the checkout:
-# the checkout can be a newer commit of main. The script can run again: it keeps a tag or a release
-# that exists. REPOSITORY, PROJECT_NAME and FIRST_RELEASE_AFTER_SHA give the configuration of
-# git-cliff (cliff.rb).
+# The notes of the release are the section of the version, and the image if the release has one
+# (IMAGE: if it is empty, the release has no image). git-cliff writes this section after the tag,
+# from the commits between the previous release tag and the tag of the version. Thus a commit that
+# came to main after the last update of the release pull request is in the notes, also if
+# CHANGELOG.md does not have it. If git-cliff gives no section for the version, the notes use the
+# section of CHANGELOG.md of the release commit (COMMIT): the checkout can be a newer commit of main.
 #
-# GitHub refuses the body of a release with more than 125000 characters (test of 2026-11-28). If
-# the notes are too long, they give a link to CHANGELOG.md of the tag.
+# The script can run again: it keeps a tag or a release that exists. REPOSITORY, PROJECT_NAME and
+# FIRST_RELEASE_AFTER_SHA give the configuration of git-cliff (cliff.rb).
 require_relative "actions"
 require_relative "cliff"
+require_relative "release_tags"
 
 module PublishRelease
   PLATFORMS = "linux/amd64, linux/arm64"
-  # The limit of GitHub for the body of a release, in characters. The script compares the bytes: a
-  # character has 1 byte or more. gh gets the body in one argument, and Linux refuses an argument
-  # of more than 131072 bytes.
+  # GitHub refuses the body of a release with more than 125000 characters (test of 2026-11-28). The
+  # script compares the bytes: a character has 1 byte or more, and Linux refuses an argument of gh
+  # with more than 131072 bytes. Longer notes become a link to CHANGELOG.md of the tag.
   RELEASE_BODY_LIMIT = 125_000
 
   module_function
@@ -59,8 +57,7 @@ module PublishRelease
     return notes if notes.bytesize <= RELEASE_BODY_LIMIT
 
     Actions.warning("The notes of #{version} have #{notes.bytesize} bytes: the release gives a link to CHANGELOG.md.")
-    changelog_url = "https://github.com/#{repository}/blob/#{version}/CHANGELOG.md"
-    link = "The notes are too long for a GitHub release: read the section #{version} of [CHANGELOG.md](#{changelog_url})."
+    link = "The notes are too long for a GitHub release: read the section #{version} of #{Cliff.changelog_link(repository, version)}."
     add_image(link, version: version, image: image)
   end
 
@@ -83,55 +80,55 @@ module PublishRelease
     Actions.log("Published the release #{version}.")
   end
 
-  # The arguments of git-cliff for the changes of the version. With no after_sha, --latest: the
-  # commits between the 2 newest release tags. With after_sha, all the releases from after_sha up to
-  # the tag of the version: --latest replaces a range (test of 2026-11-28).
-  def changes_arguments(version, after_sha:)
-    range = Cliff.range_after(after_sha, version)
-    range.empty? ? [ "--latest", "--strip", "all" ] : [ *range, "--strip", "all" ]
-  end
-
-  # The changes of the version, from the git history (git-cliff, with the configuration at the path
-  # config). Empty if git-cliff fails.
-  def version_changes(version, after_sha:, config:, run:)
-    run.call(Cliff.command(config, *changes_arguments(version, after_sha: after_sha)))
+  # The changes that git-cliff writes from the git history, for the commits of range, with the
+  # configuration at the path config. Empty if git-cliff fails.
+  def git_cliff_changes(range:, config:, run:)
+    run.call(Cliff.command(config, *range, "--strip", "all"))
   rescue Actions::CommandError => error
     Actions.warning("git-cliff did not write the changes of the release: #{error.stderr.strip}")
     ""
   end
 
-  # A changelog with the section of the version: the changes that git-cliff writes from the git
-  # history. If these changes have no section for the version, CHANGELOG.md of the release commit.
-  # If the release commit has no CHANGELOG.md, an empty changelog: the tag is already pushed, and
-  # the release must complete.
-  def changes_of_version(version, commit:, after_sha:, config:, run:)
-    changes = version_changes(version, after_sha: after_sha, config: config, run: run)
-    return changes unless section_of_version(changes, version).empty?
-
-    Actions.warning("git-cliff gave no section for #{version}: the notes use the section of CHANGELOG.md.")
+  # CHANGELOG.md of the release commit. Empty if the commit has no CHANGELOG.md: the tag is already
+  # pushed, and the release must complete.
+  def changelog_of_commit(commit, run:)
     run.call([ "git", "show", "#{commit}:CHANGELOG.md" ])
   rescue Actions::CommandError => error
     Actions.warning("The release commit has no CHANGELOG.md: #{error.stderr.strip}")
     ""
   end
 
+  # A changelog with the section of the version: the changes that git-cliff writes for range. If
+  # these changes have no section for the version, CHANGELOG.md of the release commit.
+  def changes_of_version(version, commit:, range:, config:, run:)
+    changes = git_cliff_changes(range: range, config: config, run: run)
+    return changes unless section_of_version(changes, version).empty?
+
+    Actions.warning("git-cliff gave no section for #{version}: the notes use the section of CHANGELOG.md.")
+    changelog_of_commit(commit, run: run)
+  end
+
   # Tags the release commit, then publishes the release. git-cliff reads the tag of the version:
-  # the tag comes first.
+  # the tag comes first. The range starts at the release tag before the version, also in a new run
+  # of an older release.
   def release(version:, commit:, image:, repository:, after_sha:, config:, run:)
     tag_commit(version, commit, run: run)
-    changes = changes_of_version(version, commit: commit, after_sha: after_sha, config: config, run: run)
+    previous = ReleaseTags.previous(ReleaseTags.from_git(run: run), version)
+    range = Cliff.release_range(previous, after_sha, version)
+    changes = changes_of_version(version, commit: commit, range: range, config: config, run: run)
     notes = release_notes(changes, version: version, image: image, repository: repository)
     publish(version, notes, run: run)
   end
 
   def main
+    after_sha = Cliff.first_release_after_sha_from_environment
     release(
       version: Actions.read_environment("VERSION"),
       commit: Actions.read_environment("COMMIT"),
       image: ENV.fetch("IMAGE", ""),
       repository: Actions.read_environment("REPOSITORY"),
-      after_sha: Cliff.first_release_after_sha_from_environment,
-      config: Cliff.config_from_environment,
+      after_sha: after_sha,
+      config: Cliff.config_from_environment(first_release_after_sha: after_sha),
       run: Actions.runner
     )
     0

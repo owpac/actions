@@ -26,6 +26,8 @@ class PublishReleaseTest < Minitest::Test
 
   def setup
     @runner = FakeRunner.new
+    # A test can replace this response: the runner keeps the last response of a prefix.
+    @runner.respond([ "git", "show", "a1b2c3:CHANGELOG.md" ], CHANGELOG)
   end
 
   def test_notes_give_the_section_of_the_version_and_the_image
@@ -52,29 +54,36 @@ class PublishReleaseTest < Minitest::Test
     assert notes.start_with?("Release 2026.11.9.\n\n")
   end
 
-  # GitHub refuses the body of a release with more than 125000 characters.
-  def test_notes_that_are_too_long_give_a_link_to_the_changelog
-    changelog = "## [2026.11.1](https://example.com/2026.11.1) - 2026-11-21\n\n### Features\n\n#{"- add a page\n" * 10_000}"
+  # The notes of a changelog with a section of the version of size bytes, and no image.
+  def notes_of_a_section_of(section)
     notes = nil
-    output = standard_output { notes = PublishRelease.release_notes(changelog, version: "2026.11.1", image: IMAGE, repository: REPOSITORY) }
-
-    assert_equal "The notes are too long for a GitHub release: read the section 2026.11.1 of " \
-                 "[CHANGELOG.md](https://github.com/owpac/example/blob/2026.11.1/CHANGELOG.md).\n\n" \
-                 "Docker image: `ghcr.io/owpac/example:2026.11.1` (linux/amd64, linux/arm64)", notes
-    assert_includes output, "::warning::The notes of 2026.11.1 have"
+    @output = standard_output { notes = PublishRelease.release_notes("## [2026.11.1]\n\n#{section}", version: "2026.11.1", image: "", repository: REPOSITORY) }
+    notes
   end
 
-  # The limit counts the bytes: a character with 2 bytes counts 2 times.
   def test_notes_at_the_limit_stay
-    section = "a" * (PublishRelease::RELEASE_BODY_LIMIT - 1)
-    changelog = "## [2026.11.1]\n\n#{section}é"
+    section = "a" * PublishRelease::RELEASE_BODY_LIMIT
 
+    assert_equal section, notes_of_a_section_of(section)
+  end
+
+  # GitHub refuses the body of a release with more than 125000 characters. The limit counts the
+  # bytes: "é" has 2 bytes.
+  def test_notes_over_the_limit_give_a_link_to_the_changelog
+    section = "#{"a" * (PublishRelease::RELEASE_BODY_LIMIT - 1)}é"
+
+    assert_equal "The notes are too long for a GitHub release: read the section 2026.11.1 of " \
+                 "[CHANGELOG.md](https://github.com/owpac/example/blob/2026.11.1/CHANGELOG.md).", notes_of_a_section_of(section)
+    assert_includes @output, "::warning::The notes of 2026.11.1 have #{PublishRelease::RELEASE_BODY_LIMIT + 1} bytes"
+  end
+
+  def test_link_of_notes_that_are_too_long_keeps_the_image
+    changelog = "## [2026.11.1]\n\n#{"a" * PublishRelease::RELEASE_BODY_LIMIT}"
     notes = nil
-    standard_output { notes = PublishRelease.release_notes(changelog, version: "2026.11.1", image: "", repository: REPOSITORY) }
+    standard_output { notes = PublishRelease.release_notes(changelog, version: "2026.11.1", image: IMAGE, repository: REPOSITORY) }
 
-    assert_equal PublishRelease::RELEASE_BODY_LIMIT + 1, "#{section}é".bytesize
     assert notes.start_with?("The notes are too long")
-    assert_equal section, PublishRelease.release_notes("## [2026.11.1]\n\n#{section}", version: "2026.11.1", image: "", repository: REPOSITORY)
+    assert notes.end_with?("\n\nDocker image: `ghcr.io/owpac/example:2026.11.1` (linux/amd64, linux/arm64)")
   end
 
   def test_new_tag_is_pushed
@@ -106,14 +115,17 @@ class PublishReleaseTest < Minitest::Test
   end
 
   CONFIG = "/tmp/cliff.toml"
-  GIT_CLIFF = [ "git", "cliff", "--config", CONFIG, "--latest", "--strip", "all" ]
+  # The commits between the previous release tag and the tag of the version.
+  GIT_CLIFF = [ "git", "cliff", "--config", CONFIG, "2026.11.1..2026.11.2", "--strip", "all" ]
   AFTER_SHA = "0123456789abcdef0123456789abcdef01234567"
   CHANGELOG_OF_THE_COMMIT = [ "git", "show", "a1b2c3:CHANGELOG.md" ]
+  TAG_LIST = [ "git", "tag", "--list" ]
 
-  def release(after_sha: "")
+  # Releases 2026.11.2: a new tag, then a new GitHub release. Returns the notes of the release.
+  def release(after_sha: "", tags: "2026.11.1\n2026.11.2")
     @runner.fail([ "git", "rev-parse" ])
     @runner.fail([ "gh", "release", "view" ], "release not found")
-    @runner.respond(CHANGELOG_OF_THE_COMMIT, CHANGELOG)
+    @runner.respond(TAG_LIST, tags)
     @output = standard_output do
       PublishRelease.release(version: "2026.11.2", commit: "a1b2c3", image: IMAGE, repository: REPOSITORY, after_sha: after_sha, config: CONFIG, run: @runner)
     end
@@ -147,14 +159,11 @@ class PublishReleaseTest < Minitest::Test
   def test_release_commit_with_no_changelog_gives_the_default_notes
     @runner.fail(GIT_CLIFF, "git-cliff: command not found")
     @runner.fail(CHANGELOG_OF_THE_COMMIT, "fatal: path 'CHANGELOG.md' does not exist in 'a1b2c3'")
-    @runner.fail([ "git", "rev-parse" ])
-    @runner.fail([ "gh", "release", "view" ], "release not found")
-    output = standard_output do
-      PublishRelease.release(version: "2026.11.2", commit: "a1b2c3", image: IMAGE, repository: REPOSITORY, after_sha: "", config: CONFIG, run: @runner)
-    end
 
-    assert @runner.calls.last.last.start_with?("Release 2026.11.2.\n\nDocker image:")
-    assert_includes output, "::warning::The release commit has no CHANGELOG.md"
+    notes = release
+
+    assert notes.start_with?("Release 2026.11.2.\n\nDocker image:")
+    assert_includes @output, "::warning::The release commit has no CHANGELOG.md"
   end
 
   def test_notes_with_git_cliff_do_not_read_the_changelog
@@ -165,16 +174,31 @@ class PublishReleaseTest < Minitest::Test
     refute_includes @runner.calls, CHANGELOG_OF_THE_COMMIT
   end
 
-  # --latest replaces a range: with the input first-release-after-sha, git-cliff gets the range up
-  # to the tag of the version.
+  # The first release with the input first-release-after-sha: the commits after this commit.
   def test_first_release_after_sha_gives_the_range_up_to_the_version
     range_command = [ "git", "cliff", "--config", CONFIG, "#{AFTER_SHA}..2026.11.2", "--strip", "all" ]
-    @runner.respond(range_command, "## [2026.11.2](https://example.com/2026.11.2) - 2026-11-23\n\n- b\n\n## [2026.11.1](https://example.com/2026.11.1) - 2026-11-21\n\n- a")
+    @runner.respond(range_command, "## [2026.11.2](https://example.com/2026.11.2) - 2026-11-23\n\n- b")
 
-    notes = release(after_sha: AFTER_SHA)
+    notes = release(after_sha: AFTER_SHA, tags: "2026.11.2")
 
     assert_includes @runner.calls, range_command
     assert notes.start_with?("- b\n\nDocker image:")
+  end
+
+  # The first release with no input: all the commits of the history.
+  def test_first_release_gives_no_range
+    @runner.respond([ "git", "cliff", "--config", CONFIG, "--strip" ], "## [2026.11.2](https://example.com/2026.11.2) - 2026-11-23\n\n- b\n- a")
+
+    notes = release(tags: "2026.11.2")
+
+    assert notes.start_with?("- b\n- a\n\nDocker image:")
+  end
+
+  # A new run of an older release: the range ends at its tag, not at the newest tag.
+  def test_new_run_of_an_older_release_gives_its_own_range
+    release(tags: "2026.11.3\n2026.11.1\n2026.11.2")
+
+    assert_includes @runner.calls, GIT_CLIFF
   end
 
   def test_git_cliff_with_no_section_of_the_version_gives_the_section_of_the_changelog

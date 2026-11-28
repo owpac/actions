@@ -5,9 +5,10 @@
 # digest of IMAGE:<version>. If a release tag after the version exists (a new run of a job of an
 # older release), the script does not change latest.
 #
-# Environment: IMAGE and VERSION. The checkout of the job must have the tags.
+# Environment: IMAGE, VERSION, REPOSITORY and GH_TOKEN. The script reads the tags with the API of
+# GitHub: the job needs no checkout of the project.
 require_relative "actions"
-require_relative "release_pr"
+require_relative "release_tags"
 
 module TagLatest
   module_function
@@ -15,8 +16,8 @@ module TagLatest
   # Gives image:latest the digest of image:version, if version is the newest release tag. Returns
   # the exit code of the script.
   def tag_latest(image:, version:, tags:, run:)
-    newest = ReleasePr.last_release(tags)
-    return Actions.error("No release tag: the checkout of the job latest must fetch the tags.") if newest.nil?
+    newest = ReleaseTags.newest(tags)
+    return Actions.error("No release tag: the job publish pushes the tag of the version first.") if newest.nil?
 
     unless newest == version
       Actions.warning("The newest release is #{newest}, not #{version}: #{image}:latest does not change.")
@@ -31,7 +32,7 @@ module TagLatest
 
   def main
     run = Actions.runner
-    tags = run.call([ "git", "tag", "--list" ]).lines(chomp: true)
+    tags = ReleaseTags.from_github(Actions.read_environment("REPOSITORY"), run: run)
     tag_latest(image: Actions.read_environment("IMAGE"), version: Actions.read_environment("VERSION"), tags: tags, run: run)
   end
 end

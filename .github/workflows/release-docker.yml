@@ -198,7 +198,8 @@ jobs:
       - *load-scripts
       - *check-scripts
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - &login-ghcr
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -349,11 +350,7 @@ jobs:
           pattern: digests-*
           merge-multiple: true
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+      - *login-ghcr
       - name: Join the images of the 2 platforms
         env:
           MODE: ${{ needs.version.outputs.mode }}
@@ -406,24 +403,17 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # The script reads the release tags with the API of GitHub: the job needs no checkout of the
+    # project.
     steps:
-      # fetch-depth 0 also fetches the tags: the script compares the version with the newest
-      # release tag.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - *load-scripts
       - *check-scripts
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+      - *login-ghcr
       - name: Give latest to the published version
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: ruby .owpac-actions/release/scripts/tag_latest.rb
 
   cleanup:
@@ -451,11 +441,7 @@ jobs:
       - *check-scripts
       # The script reads the index of each candidate: it keeps the platform images of the newer
       # candidates.
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+      - *login-ghcr
       - name: Delete the candidates of the published versions
         env:
           GH_TOKEN: ${{ github.token }}
