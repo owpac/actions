@@ -1,0 +1,6 @@
+# The tools of the local checks and of the job rubocop. The workflows run the release scripts with
+# the Ruby of the GitHub runners (3.2).
+[tools]
+ruby = "4.0.10"
+actionlint = "1.7.12"
+git-cliff = "2.14.2"

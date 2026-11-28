@@ -1,0 +1,69 @@
+# Helpers for the release scripts that run in GitHub Actions.
+#
+# The workflows give the values in environment variables, and read the results in the file
+# GITHUB_OUTPUT. The scripts run the commands git, gh and docker with Actions.run: the tests give
+# a fake runner in its place. The scripts use only the standard library of Ruby 3.2, the Ruby of
+# the runners.
+require "open3"
+
+# Ruby keeps the output of a pipe in a buffer. In GitHub Actions, the standard output is a pipe,
+# thus each log line gets the time of the end of the script. With sync, each line goes out at once.
+$stdout.sync = true
+
+module Actions
+  # A command stopped with an exit code that is not 0.
+  class CommandError < StandardError
+    attr_reader :command, :stderr
+
+    def initialize(command, stderr)
+      @command = command
+      @stderr = stderr
+      super("#{command.join(" ").inspect} failed: #{stderr.strip}")
+    end
+  end
+
+  module_function
+
+  # Runs a command, with no shell, and returns its standard output without the spaces at the
+  # start and the end. Raises CommandError if the exit code is not 0.
+  def run(command)
+    output, error_output, status = Open3.capture3(*command)
+    raise CommandError.new(command, error_output) unless status.success?
+
+    output.strip
+  end
+
+  # The runner of the scripts: an object with call(command).
+  def runner
+    method(:run)
+  end
+
+  # Returns the value of an environment variable that the workflow gives.
+  def read_environment(name)
+    ENV.fetch(name) { raise KeyError, "The workflow does not give the variable #{name.inspect}" }
+  end
+
+  # Gives results to the next steps and jobs of the workflow.
+  def write_outputs(outputs)
+    File.open(read_environment("GITHUB_OUTPUT"), "a") do |file|
+      outputs.each { |name, value| file.puts("#{name}=#{value}") }
+    end
+  end
+
+  # Writes a line of the log of the step.
+  def log(message)
+    puts message
+  end
+
+  # Writes a warning: GitHub shows it on the summary page of the run.
+  def warning(message)
+    puts "::warning::#{message}"
+  end
+
+  # Writes an error that GitHub shows on the summary page of the run. Returns the exit code of a
+  # failed script.
+  def error(message)
+    puts "::error::#{message}"
+    1
+  end
+end

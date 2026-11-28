@@ -1,0 +1,146 @@
+# Start the image, and check that it answers GET /up.
+#
+# The jobs build run this check on the image of each platform, before they push it: an image that
+# does not start never gets a tag. The container starts as in a real installation: a bridge
+# network and the port 3000. The services of the job (for example PostgreSQL) are on the runner:
+# the container finds them at host.docker.internal.
+#
+# The script checks the image 2 times. GET /up of Rails reads no database and does not check
+# Solid Queue: an image can answer, then stop. For example, Solid Queue in Puma stops Puma if its
+# database does not exist. Thus, after the first answer, the script waits STABLE_SECONDS. Then the
+# container must still run and answer GET /up again.
+#
+# Environment:
+#   IMAGE_REFERENCE         the image to start, already in Docker
+#   CONTAINER_ENVIRONMENT   the variables of the container, one KEY=value on each line. The value
+#                           <random> gives a new random value, for example for SECRET_KEY_BASE.
+#   START_TIMEOUT_SECONDS   the time limit of the start (default 180)
+#   STABLE_SECONDS          the time between the first answer and the 2nd check (default 15)
+require "net/http"
+require "securerandom"
+require_relative "actions"
+
+module CheckImageStarts
+  CONTAINER_NAME = "release-start-test"
+  PORT = 3000
+  HEALTH_URL = URI("http://localhost:#{PORT}/up")
+  RANDOM_VALUE = "<random>"
+  DEFAULT_TIMEOUT_SECONDS = 180
+  DEFAULT_STABLE_SECONDS = 15
+  REQUEST_TIMEOUT_SECONDS = 5
+  PAUSE_SECONDS = 2
+
+  module_function
+
+  # The lines of the env file of the container. <random> becomes a new random value.
+  def environment_lines(container_environment)
+    container_environment.each_line(chomp: true).map(&:strip).reject(&:empty?).map do |line|
+      name, value = line.split("=", 2)
+      value = SecureRandom.hex(64) if value == RANDOM_VALUE
+      "#{name}=#{value}"
+    end
+  end
+
+  # Waits until the check passes. Returns :healthy, :stopped if the container stopped, or :timeout.
+  # healthy, running, clock and pause are callables: the tests give fakes.
+  def wait_until_healthy(healthy:, running:, timeout_seconds:, clock:, pause:)
+    limit = clock.call + timeout_seconds
+    loop do
+      return :healthy if healthy.call
+      return :stopped unless running.call
+      return :timeout if clock.call >= limit
+
+      pause.call
+    end
+  end
+
+  # The 2nd check, after the first answer. Returns :healthy if the container still runs and answers,
+  # :stopped_after_answer if the container stopped, or :no_second_answer. healthy, running and wait
+  # are callables: the tests give fakes.
+  def check_again(healthy:, running:, wait:)
+    wait.call
+    return :stopped_after_answer unless running.call
+
+    healthy.call ? :healthy : :no_second_answer
+  end
+
+  # The message of a failed start, for a result of wait_until_healthy or check_again.
+  def failure_reason(result, timeout_seconds:, stable_seconds:)
+    case result
+    when :stopped then "The container stopped before it answered GET /up"
+    when :timeout then "The container did not answer GET /up in #{timeout_seconds} s"
+    when :stopped_after_answer then "The container answered GET /up, then stopped in the next #{stable_seconds} s"
+    when :no_second_answer then "The container answered GET /up, but it did not answer #{stable_seconds} s later"
+    else raise ArgumentError, "Not a failure: #{result.inspect}"
+    end
+  end
+
+  # True if GET /up gives 200. The short timeouts keep the time limit of the start correct: a
+  # container that accepts the connection but does not answer stops the call after 5 s.
+  def health_check_passes?
+    response = Net::HTTP.start(HEALTH_URL.host, HEALTH_URL.port, open_timeout: REQUEST_TIMEOUT_SECONDS, read_timeout: REQUEST_TIMEOUT_SECONDS) do |http|
+      http.get(HEALTH_URL.path)
+    end
+    response.is_a?(Net::HTTPOK)
+  rescue SystemCallError, IOError, Net::ReadTimeout, Net::OpenTimeout
+    false
+  end
+
+  def container_running?
+    Actions.run([ "docker", "inspect", "--format", "{{.State.Running}}", CONTAINER_NAME ]) == "true"
+  rescue Actions::CommandError
+    false
+  end
+
+  def main
+    image = Actions.read_environment("IMAGE_REFERENCE")
+    timeout_seconds = Integer(ENV.fetch("START_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS))
+    stable_seconds = Integer(ENV.fetch("STABLE_SECONDS", DEFAULT_STABLE_SECONDS))
+    env_file = File.join(Actions.read_environment("RUNNER_TEMP"), "container.env")
+    File.write(env_file, environment_lines(ENV.fetch("CONTAINER_ENVIRONMENT", "")).join("\n") + "\n")
+
+    Actions.run([
+      "docker", "run", "--detach", "--name", CONTAINER_NAME, "--publish", "#{PORT}:#{PORT}",
+      "--add-host", "host.docker.internal:host-gateway", "--env-file", env_file, image
+    ])
+    healthy = -> { health_check_passes? }
+    running = -> { container_running? }
+    result = wait_until_healthy(
+      healthy: healthy,
+      running: running,
+      timeout_seconds: timeout_seconds,
+      clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
+      pause: -> { sleep PAUSE_SECONDS }
+    )
+    if result == :healthy
+      Actions.log("#{image} answers #{HEALTH_URL}. Check again in #{stable_seconds} s.")
+      result = check_again(healthy: healthy, running: running, wait: -> { sleep stable_seconds })
+    end
+    return finish_with_success(image, stable_seconds) if result == :healthy
+
+    show_container_logs
+    reason = failure_reason(result, timeout_seconds: timeout_seconds, stable_seconds: stable_seconds)
+    Actions.error("#{image}: #{reason} (#{HEALTH_URL}). The logs of the container are above.")
+  ensure
+    Actions.run([ "docker", "rm", "--force", CONTAINER_NAME ]) if container_exists?
+  end
+
+  def finish_with_success(image, stable_seconds)
+    Actions.log("#{image} still answers #{HEALTH_URL} after #{stable_seconds} s.")
+    0
+  end
+
+  def show_container_logs
+    output, = Open3.capture2e("docker", "logs", CONTAINER_NAME)
+    Actions.log(output)
+  end
+
+  def container_exists?
+    Actions.run([ "docker", "inspect", CONTAINER_NAME ])
+    true
+  rescue Actions::CommandError
+    false
+  end
+end
+
+exit CheckImageStarts.main if $PROGRAM_NAME == __FILE__
