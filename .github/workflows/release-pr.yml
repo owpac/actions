@@ -1,0 +1,91 @@
+# Keep the pull request "chore: release YYYY.M.N" up to date: a reusable workflow.
+#
+# release/scripts/release_pr.rb writes the next version (VERSION) and all of CHANGELOG.md (from the
+# release tags) in the branch release, and opens or updates its pull request. The merge of this
+# pull request puts the version on main. Then the release workflow of the project tags this commit
+# of main and publishes the release.
+#
+# The project calls this workflow after each push to main, and each day: in a new month, the open
+# pull request gets the version of this month. The workflow release-merge merges the pull request.
+#
+# The workflow uses the token of a GitHub App: GitHub starts the checks of its pull request, like
+# for a person. A pull request of GITHUB_TOKEN starts no workflow. The project gives the client ID
+# of the App (input release-app-client-id) and a private key of the App (secret
+# RELEASE_APP_PRIVATE_KEY). The workflow of the project must have no concurrency block with the
+# group release-pr: GitHub then cancels the run (deadlock).
+name: release-pr
+
+on:
+  workflow_call:
+    inputs:
+      release-app-client-id:
+        description: The client ID of the GitHub App of the releases.
+        type: string
+        required: true
+      name:
+        description: The name of the project in CHANGELOG.md. The default is the name of the repository.
+        type: string
+        default: ""
+      runner-x64:
+        description: The runner of the job (Ubuntu 24.04 with Ruby 3.2).
+        type: string
+        default: ubuntu-24.04
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: A private key of the GitHub App of the releases.
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pr
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 10
+    steps:
+      # A token of 1 hour for this repository: push the branch release and open its pull request.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app-token
+        with:
+          client-id: ${{ inputs.release-app-client-id }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # fetch-depth 0 also fetches the tags. git push uses the token of the App.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+      # The scripts of the commit of this workflow. Do the checkout of the project first: a
+      # checkout at the root of the workspace empties the folder.
+      - name: Load the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .owpac-actions
+          persist-credentials: false
+      # With an empty ref, actions/checkout gives the default branch, with no error.
+      - name: Check the commit of the release scripts
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          scripts_sha="$(git -C .owpac-actions rev-parse HEAD)"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$scripts_sha" != "$WORKFLOW_SHA" ]; then
+            echo "::error::The release scripts are at $scripts_sha, not at the commit of the workflow (\"$WORKFLOW_SHA\")."
+            exit 1
+          fi
+      - name: Install git-cliff
+        run: ruby .owpac-actions/release/scripts/install_git_cliff.rb
+      - name: Update the release pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REPOSITORY: ${{ github.repository }}
+          PROJECT_NAME: ${{ inputs.name }}
+        run: ruby .owpac-actions/release/scripts/release_pr.rb

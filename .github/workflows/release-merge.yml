@@ -1,0 +1,73 @@
+# Merge the pull request "chore: release YYYY.M.N": a reusable workflow. The workflow release-pr
+# opens this pull request. The project calls this workflow each day, for example at 19:00 UTC.
+#
+# The workflow merges only if all the checks pass, and if the pull request is on the head of main.
+# A draft pull request stays: convert the pull request to a draft to stop the releases. You can
+# also merge the pull request at any time.
+#
+# The merge uses the token of the GitHub App: its push to main starts the release workflow of the
+# project, like the merge of a person. A merge of GITHUB_TOKEN starts no workflow. The workflow of
+# the project must have no concurrency block with the group release-merge: GitHub then cancels the
+# run (deadlock).
+name: release-merge
+
+on:
+  workflow_call:
+    inputs:
+      release-app-client-id:
+        description: The client ID of the GitHub App of the releases.
+        type: string
+        required: true
+      runner-x64:
+        description: The runner of the job (Ubuntu 24.04 with Ruby 3.2).
+        type: string
+        default: ubuntu-24.04
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: A private key of the GitHub App of the releases.
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-merge
+  cancel-in-progress: false
+
+jobs:
+  release-merge:
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app-token
+        with:
+          client-id: ${{ inputs.release-app-client-id }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # The scripts of the commit of this workflow. The script reads the pull request with the API
+      # of GitHub: it needs no checkout of the project.
+      - name: Load the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .owpac-actions
+          persist-credentials: false
+      # With an empty ref, actions/checkout gives the default branch, with no error.
+      - name: Check the commit of the release scripts
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          scripts_sha="$(git -C .owpac-actions rev-parse HEAD)"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$scripts_sha" != "$WORKFLOW_SHA" ]; then
+            echo "::error::The release scripts are at $scripts_sha, not at the commit of the workflow (\"$WORKFLOW_SHA\")."
+            exit 1
+          fi
+      - name: Merge the release pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          REPOSITORY: ${{ github.repository }}
+        run: ruby .owpac-actions/release/scripts/merge_release_pr.rb

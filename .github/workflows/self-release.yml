@@ -1,0 +1,69 @@
+# Release owpac/actions after the merge of the pull request "chore: release YYYY.M.N": the tag of
+# the version and the GitHub release, with no image. The projects pin the reusable workflows to
+# the commit of a release tag.
+#
+# A push to main releases the version of VERSION if this version has no tag. The scripts of
+# release/scripts do the work: find_version.rb finds the mode, and publish_release.rb tags the
+# commit and publishes the release.
+name: self-release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One release at a time: two runs must not read the same last tag.
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.find.outputs.mode }}
+      version: ${{ steps.find.outputs.version }}
+      commit: ${{ steps.find.outputs.commit }}
+    steps:
+      # fetch-depth 0 also fetches the tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the mode and the version
+        id: find
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: ruby release/scripts/find_version.rb
+
+  publish:
+    needs: version
+    if: needs.version.outputs.mode == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # fetch-depth 0 also fetches the tags. git push uses the credentials of the checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # git-cliff writes the notes of the release. If it does not run, the notes use the section of
+      # CHANGELOG.md: an error of its install must not stop the release.
+      - name: Install git-cliff
+        continue-on-error: true
+        run: ruby release/scripts/install_git_cliff.rb
+      - name: Tag the commit and publish the release
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ needs.version.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPOSITORY: ${{ github.repository }}
+          PROJECT_NAME: owpac/actions
+        run: ruby release/scripts/publish_release.rb
