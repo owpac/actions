@@ -110,11 +110,11 @@ module PublishRelease
 
   # Tags the release commit, then publishes the release. git-cliff reads the tag of the version:
   # the tag comes first. The range starts at the release tag before the version, also in a new run
-  # of an older release.
+  # of an older release. ReleaseTags.previous refuses a version that is not YYYY.M.N, before the tag.
   def release(version:, commit:, image:, repository:, after_sha:, config:, run:)
-    tag_commit(version, commit, run: run)
     previous = ReleaseTags.previous(ReleaseTags.from_git(run: run), version)
     range = Cliff.release_range(previous, after_sha, version)
+    tag_commit(version, commit, run: run)
     changes = changes_of_version(version, commit: commit, range: range, config: config, run: run)
     notes = release_notes(changes, version: version, image: image, repository: repository)
     publish(version, notes, run: run)

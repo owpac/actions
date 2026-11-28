@@ -32,7 +32,11 @@ module TagLatest
 
   def main
     run = Actions.runner
-    tags = ReleaseTags.from_github(Actions.read_environment("REPOSITORY"), run: run)
+    begin
+      tags = ReleaseTags.from_github(Actions.read_environment("REPOSITORY"), run: run)
+    rescue Actions::CommandError => error
+      return Actions.error("GitHub did not give the tags: #{error.stderr.strip} Run the job latest again.")
+    end
     tag_latest(image: Actions.read_environment("IMAGE"), version: Actions.read_environment("VERSION"), tags: tags, run: run)
   end
 end

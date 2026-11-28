@@ -194,6 +194,18 @@ class PublishReleaseTest < Minitest::Test
     assert notes.start_with?("- b\n- a\n\nDocker image:")
   end
 
+  # The tag never gets a version that is not YYYY.M.N.
+  def test_version_that_is_not_calver_stops_before_the_tag
+    @runner.fail([ "git", "rev-parse" ])
+    @runner.respond(TAG_LIST, "2026.11.1")
+
+    error = assert_raises(ArgumentError) do
+      PublishRelease.release(version: "1.0.0", commit: "a1b2c3", image: IMAGE, repository: REPOSITORY, after_sha: "", config: CONFIG, run: @runner)
+    end
+    assert_includes error.message, "Not a version YYYY.M.N"
+    assert_empty @runner.calls_with([ "git", "push" ])
+  end
+
   # A new run of an older release: the range ends at its tag, not at the newest tag.
   def test_new_run_of_an_older_release_gives_its_own_range
     release(tags: "2026.11.3\n2026.11.1\n2026.11.2")
