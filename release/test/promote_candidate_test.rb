@@ -107,4 +107,27 @@ class PromoteCandidateTest < Minitest::Test
     assert_includes error.message, "500 Internal Server Error"
     assert_empty copies
   end
+
+  # The registry can refuse to read a package that does not exist: the first build makes the image.
+  def test_error_of_the_registry_for_a_new_package_builds_the_image
+    @runner.fail(INSPECT_TREES, "ERROR: denied: requested access to the resource is denied")
+    @runner.fail(INSPECT + [ "#{IMAGE}:latest" ], "denied")
+
+    refute promote
+    assert_empty copies
+    assert_includes @output, "::warning::The registry did not give #{VERSION_IMAGE}, and #{IMAGE} has no release"
+  end
+
+  # The attestations of the index have the platform unknown/unknown and no label.
+  def test_attestations_are_not_images_of_the_release
+    configs = {
+      "linux/amd64" => { "config" => { "Labels" => { PromoteCandidate::TREE_LABEL => TREE } } },
+      "unknown/unknown" => { "config" => {} },
+      "linux/arm64" => { "config" => { "Labels" => { PromoteCandidate::TREE_LABEL => TREE } } }
+    }
+    @runner.respond(INSPECT_TREES, JSON.generate(configs))
+
+    assert promote
+    assert_empty copies
+  end
 end

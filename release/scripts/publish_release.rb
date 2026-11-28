@@ -102,12 +102,17 @@ module PublishRelease
 
   # A changelog with the section of the version: the changes that git-cliff writes from the git
   # history. If these changes have no section for the version, CHANGELOG.md of the release commit.
+  # If the release commit has no CHANGELOG.md, an empty changelog: the tag is already pushed, and
+  # the release must complete.
   def changes_of_version(version, commit:, after_sha:, config:, run:)
     changes = version_changes(version, after_sha: after_sha, config: config, run: run)
     return changes unless section_of_version(changes, version).empty?
 
     Actions.warning("git-cliff gave no section for #{version}: the notes use the section of CHANGELOG.md.")
     run.call([ "git", "show", "#{commit}:CHANGELOG.md" ])
+  rescue Actions::CommandError => error
+    Actions.warning("The release commit has no CHANGELOG.md: #{error.stderr.strip}")
+    ""
   end
 
   # Tags the release commit, then publishes the release. git-cliff reads the tag of the version:

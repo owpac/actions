@@ -143,6 +143,20 @@ class PublishReleaseTest < Minitest::Test
     assert_includes @runner.calls, CHANGELOG_OF_THE_COMMIT
   end
 
+  # The tag is already pushed: the release must complete, also with no notes.
+  def test_release_commit_with_no_changelog_gives_the_default_notes
+    @runner.fail(GIT_CLIFF, "git-cliff: command not found")
+    @runner.fail(CHANGELOG_OF_THE_COMMIT, "fatal: path 'CHANGELOG.md' does not exist in 'a1b2c3'")
+    @runner.fail([ "git", "rev-parse" ])
+    @runner.fail([ "gh", "release", "view" ], "release not found")
+    output = standard_output do
+      PublishRelease.release(version: "2026.11.2", commit: "a1b2c3", image: IMAGE, repository: REPOSITORY, after_sha: "", config: CONFIG, run: @runner)
+    end
+
+    assert @runner.calls.last.last.start_with?("Release 2026.11.2.\n\nDocker image:")
+    assert_includes output, "::warning::The release commit has no CHANGELOG.md"
+  end
+
   def test_notes_with_git_cliff_do_not_read_the_changelog
     @runner.respond(GIT_CLIFF, "## [2026.11.2](https://example.com/2026.11.2) - 2026-11-23\n\n### Features\n\n- add the menu")
 

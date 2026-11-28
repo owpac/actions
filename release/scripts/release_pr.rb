@@ -66,13 +66,18 @@ module ReleasePr
   end
 
   # Raises ArgumentError if the commit after_sha is not before the first release tag (or before
-  # HEAD, with no release tag). The range after_sha..HEAD must have all the releases.
+  # HEAD, with no release tag). The range after_sha..HEAD must have all the releases: the commit of
+  # the first release must come after after_sha. A commit is its own ancestor: the function also
+  # refuses the commit of the limit.
   def check_first_release_after_sha(after_sha, tags, run:)
     limit = first_release(tags) || "HEAD"
-    run.call([ "git", "merge-base", "--is-ancestor", after_sha, limit ])
-  rescue Actions::CommandError
-    raise ArgumentError, "The commit #{after_sha} of the input first-release-after-sha is not in the history of #{limit}: " \
-                         "give a commit before the first release."
+    error = "The commit #{after_sha} of the input first-release-after-sha is not before #{limit}: give a commit before the first release."
+    begin
+      run.call([ "git", "merge-base", "--is-ancestor", after_sha, limit ])
+    rescue Actions::CommandError
+      raise ArgumentError, error
+    end
+    raise ArgumentError, error if run.call([ "git", "rev-parse", "#{limit}^{commit}" ]).casecmp?(after_sha)
   end
 
   # The version of the next release: the month in UTC, and the next number in this month.
@@ -155,7 +160,7 @@ module ReleasePr
     body = "#{help}\n\n#{notes}\n"
     return body if body.bytesize <= PULL_REQUEST_BODY_LIMIT
 
-    say("the notes have #{notes.bytesize} bytes: the pull request gives a link to CHANGELOG.md")
+    say("the body has #{body.bytesize} bytes, more than #{PULL_REQUEST_BODY_LIMIT}: the pull request gives a link to CHANGELOG.md")
     changelog_url = "https://github.com/#{repository}/blob/#{RELEASE_BRANCH}/CHANGELOG.md"
     "#{help}\n\nThe notes are too long for the pull request: read [CHANGELOG.md](#{changelog_url}) of the branch #{RELEASE_BRANCH}.\n"
   end

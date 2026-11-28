@@ -13,8 +13,8 @@
 #
 # If the copy is not possible (the first release of the package, no candidate, an error of the
 # copy), the script passes with no output ready: the jobs build and merge make the image. If the
-# registry cannot give IMAGE:<version>, the script stops with an error, and no job changes the
-# image.
+# registry cannot give IMAGE:<version> and IMAGE:latest exists, the script stops with an error, and
+# no job changes the image.
 #
 # Output: ready (true) if IMAGE:<version> has the image of the files of the release.
 require "json"
@@ -41,9 +41,9 @@ module PromoteCandidate
   def image_trees(reference, run:)
     output = run.call([ "docker", "buildx", "imagetools", "inspect", "--format", "{{json .Image}}", reference ])
     configs = JSON.parse(output)
-    # An index gives one configuration for each platform. An image of one platform gives its
-    # configuration only.
-    configs = configs.key?("config") ? [ configs ] : configs.values
+    # An index gives one configuration for each platform. An attestation has the platform
+    # unknown/unknown and no label. An image of one platform gives its configuration only.
+    configs = configs.key?("config") ? [ configs ] : configs.reject { |platform, _config| platform.start_with?("unknown") }.values
     configs.map { |config| config.dig("config", "Labels", TREE_LABEL) }.uniq
   rescue Actions::CommandError => error
     raise unless error.stderr.match?(NOT_FOUND)
@@ -51,10 +51,24 @@ module PromoteCandidate
     nil
   end
 
-  # True if version_image has the files tree: the job keeps this image. If the image has other
+  # The trees of image:version, or nil if the version has no image. If the registry gives another
+  # error and image:latest does not exist, the package can be new: the registry can refuse to read
+  # a package that does not exist. The function then returns nil, and the first build makes the
+  # image. If image:latest exists, the function raises the error.
+  def version_trees(image, version, run:)
+    image_trees("#{image}:#{version}", run: run)
+  rescue Actions::CommandError => error
+    raise if image_exists?("#{image}:latest", run: run)
+
+    Actions.warning("The registry did not give #{image}:#{version}, and #{image} has no release: #{error.stderr.strip}")
+    nil
+  end
+
+  # True if image:version has the files tree: the job keeps this image. If the image has other
   # files, the function gives a warning and returns false: the copy or the build replaces the image.
-  def version_ready?(version_image, tree, run:)
-    trees = image_trees(version_image, run: run)
+  def version_ready?(image, version, tree, run:)
+    version_image = "#{image}:#{version}"
+    trees = version_trees(image, version, run: run)
     return false if trees.nil?
 
     if trees == [ tree ]
@@ -71,7 +85,7 @@ module PromoteCandidate
   # image, and false if the jobs build and merge must make the image.
   def promote(image:, candidate:, version:, tree:, run:)
     version_image = "#{image}:#{version}"
-    return true if version_ready?(version_image, tree, run: run)
+    return true if version_ready?(image, version, tree, run: run)
 
     candidate_image = "#{candidate}:tree-#{tree}"
     # A copy cannot create a package: GHCR refuses it (403). The first release of a package thus

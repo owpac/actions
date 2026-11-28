@@ -131,16 +131,18 @@ class ReleasePrTest < Minitest::Test
 
   def test_first_release_after_sha_must_be_before_the_first_release_tag
     runner = FakeRunner.new
+    runner.respond([ "git", "rev-parse" ], "fedcba9876543210fedcba9876543210fedcba98")
     ReleasePr.check_first_release_after_sha(AFTER_SHA, [ "2026.11.10", "2026.11.9", "v1.0.0" ], run: runner)
 
-    assert_equal [ IS_ANCESTOR + [ "2026.11.9" ] ], runner.calls
+    assert_equal [ IS_ANCESTOR + [ "2026.11.9" ], [ "git", "rev-parse", "2026.11.9^{commit}" ] ], runner.calls
   end
 
   def test_first_release_after_sha_with_no_tag_must_be_before_head
     runner = FakeRunner.new
+    runner.respond([ "git", "rev-parse" ], "fedcba9876543210fedcba9876543210fedcba98")
     ReleasePr.check_first_release_after_sha(AFTER_SHA, [], run: runner)
 
-    assert_equal [ IS_ANCESTOR + [ "HEAD" ] ], runner.calls
+    assert_equal IS_ANCESTOR + [ "HEAD" ], runner.calls.first
   end
 
   def test_first_release_after_sha_after_the_first_release_is_refused
@@ -148,7 +150,16 @@ class ReleasePrTest < Minitest::Test
     runner.fail(IS_ANCESTOR, "")
 
     error = assert_raises(ArgumentError) { ReleasePr.check_first_release_after_sha(AFTER_SHA, [ "2026.11.1" ], run: runner) }
-    assert_includes error.message, "is not in the history of 2026.11.1"
+    assert_includes error.message, "is not before 2026.11.1"
+  end
+
+  # The range <commit of the tag>..HEAD has no commit of the first release: git-cliff drops it.
+  def test_first_release_after_sha_on_the_first_release_is_refused
+    runner = FakeRunner.new
+    runner.respond([ "git", "rev-parse" ], AFTER_SHA.upcase)
+
+    error = assert_raises(ArgumentError) { ReleasePr.check_first_release_after_sha(AFTER_SHA, [ "2026.11.1" ], run: runner) }
+    assert_includes error.message, "is not before 2026.11.1"
   end
 
   def test_body_gives_the_help_and_the_notes
