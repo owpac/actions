@@ -1,0 +1,8 @@
+# actionlint 1.7.12 does not know these features of GitHub Actions: the key queue of a concurrency
+# block (2026-05-07), and the properties workflow_repository and workflow_sha of the context job
+# (2026-04-23). These errors have no effect on GitHub.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+      - 'property "workflow_(repository|sha)" is not defined in object type'
