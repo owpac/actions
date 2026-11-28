@@ -1,0 +1,256 @@
+# owpac/actions
+
+Reusable GitHub Actions workflows for the releases of a project. One update of this repository serves all the projects that call it.
+
+The workflows give these releases:
+
+- The version is CalVer `YYYY.M.N`: the month in UTC, and the number of the release in this month. The month has no leading zero.
+- Before the first release, `VERSION` contains `0.0.0`.
+- git-cliff writes `CHANGELOG.md` and the notes of each GitHub release from the commit messages (Conventional Commits).
+- A Rails project gets a Docker image for `linux/amd64` and `linux/arm64` in GHCR, `ghcr.io/<owner>/<repository>:<version>` and `:latest`.
+
+| Workflow | Use |
+|----------|-----|
+| [`release-pr.yml`](.github/workflows/release-pr.yml) | Opens and updates the pull request `chore: release YYYY.M.N`. |
+| [`release-merge.yml`](.github/workflows/release-merge.yml) | Merges the release pull request, if all its checks pass. |
+| [`release-docker.yml`](.github/workflows/release-docker.yml) | Builds, starts and releases the Docker image of a Rails project, with PostgreSQL or SQLite. |
+
+The Ruby scripts of [`release/scripts`](release/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the GitHub runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow.
+
+## How a release works
+
+1. After each push to `main`, and each day, `release-pr.yml` writes the next version in `VERSION`, and all of `CHANGELOG.md` again from the release tags. It pushes the branch `release` and opens or updates its pull request.
+2. In this pull request, `release-docker.yml` builds the image, starts it, and pushes it as a candidate: `ghcr.io/<owner>/<repository>-candidate:tree-<hash of the files>`.
+3. Each day, `release-merge.yml` merges the release pull request if all its checks pass and if it is on the head of `main`. You can also merge the pull request yourself.
+4. The merge starts `release-docker.yml` on `main`. The workflow copies the candidate to `<version>` and `latest`, with the same digest and no new build. Then it tags the commit, publishes the GitHub release, and deletes the candidates that it does not need.
+
+The header of [`release-docker.yml`](.github/workflows/release-docker.yml) gives the details: the first build of a package, the lock of the candidates and the cleanup.
+
+To stop the releases, convert the release pull request to a draft. `release-merge.yml` does not merge a draft.
+
+## Use the workflows in a project
+
+### Prepare the project
+
+1. Install a GitHub App on the repository, with the permissions Contents (read and write) and Pull requests (read and write). A pull request or a merge of `GITHUB_TOKEN` starts no workflow: the App is necessary.
+2. Add the repository variable `RELEASE_APP_CLIENT_ID`: the client ID of the App.
+3. Add the repository secret `RELEASE_APP_PRIVATE_KEY`: a private key of the App.
+4. Write `0.0.0` in `VERSION`.
+5. Allow the squash merge in the settings of the repository. `release-merge.yml` merges with a squash.
+6. Remove `cliff.toml`, if the project has one. The template [`release/cliff.toml`](release/cliff.toml) gives the configuration of git-cliff.
+
+The job cleanup deletes the old candidates. If it gets HTTP 404 on a delete, give the repository the role Admin on the package of the candidates (package settings, Manage Actions access). A package that a workflow of the repository made already gives this role to the repository (test of 2026-11-28).
+
+The owner and the name of the repository must be lowercase: GHCR accepts only lowercase names, and the name of the image is `ghcr.io/<owner>/<repository>`.
+
+### Pin a release of owpac/actions
+
+Give the commit of a release tag of owpac/actions, with the version in a comment:
+
+```yaml
+uses: owpac/actions/.github/workflows/release-docker.yml@<commit of the tag> # 2026.11.1
+```
+
+`git ls-remote https://github.com/owpac/actions refs/tags/<version>` gives the commit of a tag. Use the same commit for the 3 workflows.
+
+### Call the workflows
+
+`.github/workflows/release-pr.yml` of the project:
+
+```yaml
+name: release-pr
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-pr:
+    uses: owpac/actions/.github/workflows/release-pr.yml@<commit of the tag> # 2026.11.1
+    with:
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+```
+
+`.github/workflows/release-merge.yml` of the project:
+
+```yaml
+name: release-merge
+
+on:
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-merge:
+    uses: owpac/actions/.github/workflows/release-merge.yml@<commit of the tag> # 2026.11.1
+    with:
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+```
+
+`.github/workflows/release.yml` of a Rails project with PostgreSQL:
+
+```yaml
+name: release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: owpac/actions/.github/workflows/release-docker.yml@<commit of the tag> # 2026.11.1
+    permissions:
+      contents: write
+      packages: write
+    with:
+      database: postgres
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+      runner-arm64: ${{ vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+      container-environment: |
+        SOLID_QUEUE_IN_PUMA=true
+        RAILS_LOG_TO_STDOUT=true
+        BASE_URL=http://localhost:3000
+        SECRET_KEY_BASE=<random>
+```
+
+For a Rails project with SQLite, change the block `with`:
+
+```yaml
+    with:
+      database: sqlite
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+      runner-arm64: ${{ vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+      container-environment: |
+        BASE_URL=http://localhost:3000
+        SECRET_KEY_BASE=<random>
+```
+
+Do not add a filter `paths` to `release.yml`: the workflow starts for each pull request, and its job `version` filters the files (see [The filter of the pull requests](#the-filter-of-the-pull-requests)).
+
+Do not add a block `concurrency` to the workflows of the project. The reusable workflows have their own groups. If the workflow of the project has the same group, GitHub cancels the run (deadlock).
+
+## Inputs and secrets
+
+### release-pr.yml
+
+| Input or secret | Default | Use |
+|-----------------|---------|-----|
+| `release-app-client-id` | required | The client ID of the GitHub App. |
+| `name` | the name of the repository | The name of the project in `CHANGELOG.md`. |
+| `runner-x64` | `ubuntu-24.04` | The runner of the job. |
+| secret `RELEASE_APP_PRIVATE_KEY` | required | A private key of the GitHub App. |
+
+### release-merge.yml
+
+| Input or secret | Default | Use |
+|-----------------|---------|-----|
+| `release-app-client-id` | required | The client ID of the GitHub App. |
+| `runner-x64` | `ubuntu-24.04` | The runner of the job. |
+| secret `RELEASE_APP_PRIVATE_KEY` | required | A private key of the GitHub App. |
+
+### release-docker.yml
+
+| Input | Default | Use |
+|-------|---------|-----|
+| `database` | required | `postgres` or `sqlite`. `postgres` starts a PostgreSQL service for the start test. |
+| `container-environment` | empty | The other variables of the container for the start test, one `KEY=value` on each line. |
+| `name` | the name of the repository | The name of the project in the notes of the releases. |
+| `paths` | empty | More files of the image for the filter of the pull requests, one glob on each line. |
+| `context` | `.` | The path of the Docker context. |
+| `runner-x64` | `ubuntu-24.04` | The runner of the jobs that run the scripts, and of the build of `linux/amd64`. |
+| `runner-arm64` | `ubuntu-24.04-arm` | The runner of the build of `linux/arm64`. |
+| `check-only` | `false` | Builds and starts the image with no push and no release. For the tests of owpac/actions. |
+
+`release-docker.yml` has no secret: it uses `GITHUB_TOKEN`.
+
+### Runners
+
+The jobs that run the scripts need Ubuntu 24.04 with its Ruby 3.2. Do not give `ubuntu-latest`: it can be a newer Ubuntu. A runner of another provider must have the same software as the GitHub image of Ubuntu 24.04.
+
+### Permissions
+
+| Workflow | Permissions of the calling job |
+|----------|--------------------------------|
+| `release-pr.yml` | `contents: read`. The token of the App does the work. |
+| `release-merge.yml` | `contents: read`. The token of the App does the work. |
+| `release-docker.yml` | `contents: write` (the tags and the releases) and `packages: write` (the images). |
+
+GitHub checks the permissions of each job of the called workflow, also of the jobs that do not run. Thus the calling job of `release-docker.yml` needs the 2 permissions, also for a pull request.
+
+## The filter of the pull requests
+
+A pull request builds the image only if it changes one of these files, relative to the root of the repository:
+
+- `Dockerfile`, `.dockerignore`, `Gemfile`, `Gemfile.lock`, `vendor/**` and `bin/docker-entrypoint`: the files that the Dockerfile reads before `COPY . .`.
+- `config/environments/production.rb`, `config/database.yml`, `config/puma.rb`, `config/cable.yml`, `config/cache.yml`, `config/queue.yml`, `config/recurring.yml` and `db/*_schema.rb`: the files that only the start of the image reads.
+- `VERSION` and `.github/workflows/release*.yml`.
+
+The input `paths` adds more globs. A glob uses a part of the syntax of the filter `paths` of GitHub: `*` gives each character except `/`, `**` gives each character, and `?` gives one character except `/`. The filter reads `!` and `[` as text, and gives a warning. The release pull request always builds its candidate.
+
+The workflow builds or releases only for a push to `main` and for a pull request. Another event gives no build.
+
+The list `IMAGE_FILES` of [`find_version.rb`](release/scripts/find_version.rb) gives the default files.
+
+## The start test
+
+Each build starts the image before any push, and sends `GET /up` to the port 3000. After the first answer, the test waits 15 s. Then the container must still run and answer again. An image that does not start never gets a tag.
+
+The test sends `GET /up` over HTTP, and accepts only the status 200. If the project has `config.force_ssl = true`, exclude `/up` from the redirect to HTTPS, as the template of Rails shows: `config.ssl_options = { redirect: { exclude: ->(request) { request.path == "/up" } } }`.
+
+- With `database: postgres`, a PostgreSQL 16 service runs on the runner. The container gets `DATABASE_URL`, `CACHE_DATABASE_URL`, `QUEUE_DATABASE_URL` and `CABLE_DATABASE_URL`. The database has only `release_production`: the entrypoint of the image must run `db:prepare`, which makes the other databases.
+- With `database: sqlite`, no service runs.
+- The value `<random>` in `container-environment` gives a new random value, for example for `SECRET_KEY_BASE`.
+- A line of `container-environment` replaces a database variable with the same name.
+
+## The compatibility of the inputs
+
+The projects pin a commit of owpac/actions. Thus a project gets a change only when it updates its pin. Obey these rules for each change of an input:
+
+1. Give a default value to each new input. The default value must keep the old behavior.
+2. Do not remove or rename an input, and do not change the effect of its default value, with no breaking change.
+3. For a breaking change, write a commit with `!`, for example `feat!: rename the input name`. Its body tells the change for the projects.
+
+The changelog shows the breaking changes with **Breaking:**. Before a project updates its pin over a breaking change, change its workflows.
+
+## Development
+
+Run the checks of the CI locally:
+
+```sh
+# The tests, with the Ruby of the runners (3.2).
+docker run --rm -v "$PWD:/w:ro" -w /w/release ruby:3.2 ruby -Iscripts -Itest -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
+# The lint of the scripts, with the Ruby of mise.toml.
+bundle exec rubocop
+# The lint of the workflows, with the image of test.yml.
+docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
+```
+
+The workflow [`test.yml`](.github/workflows/test.yml) runs these checks for each pull request. It also calls `release-docker.yml` with a minimal image ([`release/test/fixtures/docker`](release/test/fixtures/docker)): one time with PostgreSQL, one time with SQLite, with `check-only`.
+
+owpac/actions releases itself with its own workflows: `self-release-pr.yml` and `self-release-merge.yml` call `release-pr.yml` and `release-merge.yml`. `self-release.yml` tags the release commit and publishes a GitHub release, with no image.
+
+To update git-cliff, change `VERSION` and `ARCHIVES` in [`install_git_cliff.rb`](release/scripts/install_git_cliff.rb). The file `.sha512` of each archive of the GitHub release of git-cliff gives its SHA-512. Dependabot updates the actions, the gems and the test image: [`.github/dependabot.yml`](.github/dependabot.yml) gives the versions that it does not update.
+
+## License
+
+[MIT](LICENSE)

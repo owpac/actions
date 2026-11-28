@@ -1,0 +1,36 @@
+# Dependabot opens a pull request each month for each ecosystem: the GitHub actions (pinned by SHA),
+# the gems of rubocop, and the Docker image of the test image of release/test/fixtures/docker. The
+# cooldown keeps a new version out for 14 days: a version with a problem has the time to be
+# withdrawn.
+#
+# Dependabot does not read these versions: update them by hand.
+#   - git-cliff: VERSION and ARCHIVES of release/scripts/install_git_cliff.rb.
+#   - The image of actionlint: .github/workflows/test.yml.
+#   - The image of the PostgreSQL service: .github/workflows/release-docker.yml. PostgreSQL stays
+#     on 16: a major version changes the start test of the projects.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: bundler
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      bundler:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /release/test/fixtures/docker
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14

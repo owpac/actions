@@ -1,0 +1,413 @@
+# Release the Docker image of a Rails project: a reusable workflow. The project calls it from its
+# workflow release, for each push to main and each pull request, with no filter paths.
+#
+# The workflow release-pr opens the pull request "chore: release YYYY.M.N": it writes the version
+# in VERSION, and all of CHANGELOG.md from the release tags. The scripts of release/scripts do the
+# work of each job. Each job loads the scripts of the commit of this workflow: the commit of
+# owpac/actions that the project calls.
+#
+# The image is for linux/amd64 and linux/arm64. Each platform builds on its own runner, with no
+# emulation, and pushes its image by digest. Then the job merge joins the 2 images in one tag.
+#
+# Each build starts the image and checks that it answers GET /up, before any push: an image that
+# does not start never gets a tag. With the input database postgres, the image starts with a
+# PostgreSQL service. With sqlite, the image starts with no service.
+#
+# A pull request builds the image only if it changes a file of the image or a file that only the
+# start reads: the list IMAGE_FILES of release/scripts/find_version.rb, and the input paths. The
+# release pull request always changes VERSION: it pushes its image as a candidate,
+# CANDIDATE:tree-<hash of the files>. The label com.owpac.source-tree of each image gives this
+# hash: git rev-parse <tag>^{tree} gives the same value for the files of the release.
+#
+# A push to main releases the version of VERSION if this version has no tag:
+#   1. The job promote copies the candidate of the same files to IMAGE:<version> and :latest,
+#      with the same digest and no build. If a build of the release pull request runs or waits,
+#      the job waits for its end first. If the copy is not possible (the first release of the
+#      package, no candidate, an error), the jobs build and merge make the image.
+#   2. The job publish tags this commit of main and publishes the release. git-cliff writes the
+#      notes after the tag, from the commits between the previous release tag and this tag.
+#   3. The job cleanup deletes the candidate of the release and each older version. It keeps the
+#      newer candidates of the next release pull request and their platform images. If no version
+#      stays, it deletes the package of the candidates. It never runs during the build of a
+#      candidate.
+# A push to main with a released version releases nothing. The packages of a private
+# repository stay private.
+#
+# The job that calls this workflow gives the permissions contents: write and packages: write.
+name: release-docker
+
+on:
+  workflow_call:
+    inputs:
+      database:
+        description: The database of the start test, postgres or sqlite. postgres starts a PostgreSQL service.
+        type: string
+        required: true
+      container-environment:
+        description: >-
+          The other variables of the container for the start test, one KEY=value on each line.
+          The value <random> gives a new random value, for example for SECRET_KEY_BASE.
+        type: string
+        default: ""
+      name:
+        description: The name of the project in the notes of the releases. The default is the name of the repository.
+        type: string
+        default: ""
+      paths:
+        description: More files of the image for the filter of the pull requests, one glob on each line.
+        type: string
+        default: ""
+      context:
+        description: The path of the Docker context.
+        type: string
+        default: .
+      runner-x64:
+        description: The runner of the jobs that run the scripts (Ubuntu 24.04 with Ruby 3.2), and of the build of linux/amd64.
+        type: string
+        default: ubuntu-24.04
+      runner-arm64:
+        description: The runner of the build of linux/arm64.
+        type: string
+        default: ubuntu-24.04-arm
+      check-only:
+        description: Build and start the image with no push and no release, also in the release pull request. For the tests of owpac/actions.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One release at a time: two runs must not read the same last tag. The pull requests have their
+# own group, so that they never cancel a release that waits. The group of a pull request also has
+# the database: the 2 calls of test.yml in owpac/actions run at the same time.
+#
+# The release pull request uses the group release-candidates, with the jobs promote and cleanup of
+# the releases: a lock on the package of the candidates. The job cleanup never deletes the package
+# during the build of a candidate. The job promote waits for the build of the head of the release
+# pull request, and then copies its candidate. queue: max keeps each entry that waits: with the
+# default queue, a new entry cancels the entry that waits, also an entry with queue: max (test of
+# 2026-11-23). Thus each entry of this group has queue: max.
+#
+# The workflow of the project must have no concurrency block with these groups: GitHub then cancels
+# the run (deadlock).
+concurrency:
+  group: >-
+    release-${{
+      !inputs.check-only && github.event_name == 'push' && 'main' ||
+      !inputs.check-only && github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository && 'candidates' ||
+      format('{0}-{1}', github.ref, inputs.database) }}
+  cancel-in-progress: false
+  queue: ${{ !inputs.check-only && github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository && 'max' || 'single' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  # A separate package: the cleanup can never delete a release.
+  CANDIDATE: ghcr.io/${{ github.repository }}-candidate
+
+jobs:
+  version:
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.find.outputs.mode }}
+      version: ${{ steps.find.outputs.version }}
+      commit: ${{ steps.find.outputs.commit }}
+      tree: ${{ steps.find.outputs.tree }}
+      package: ${{ steps.find.outputs.package }}
+      push: ${{ steps.find.outputs.push }}
+    steps:
+      # fetch-depth 0 also fetches the tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The scripts of the commit of this workflow. Do the checkout of the project first: a
+      # checkout at the root of the workspace empties the folder.
+      - &load-scripts
+        name: Load the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .owpac-actions
+          persist-credentials: false
+      # With an empty ref, actions/checkout gives the default branch, with no error.
+      - &check-scripts
+        name: Check the commit of the release scripts
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          scripts_sha="$(git -C .owpac-actions rev-parse HEAD)"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$scripts_sha" != "$WORKFLOW_SHA" ]; then
+            echo "::error::The release scripts are at $scripts_sha, not at the commit of the workflow (\"$WORKFLOW_SHA\")."
+            exit 1
+          fi
+      - name: Check the inputs
+        env:
+          DATABASE: ${{ inputs.database }}
+        run: |
+          case "$DATABASE" in
+            postgres | sqlite) ;;
+            *) echo "::error::The input database must be postgres or sqlite, not \"$DATABASE\"."; exit 1 ;;
+          esac
+      - name: Find the mode and the version
+        id: find
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHECK_ONLY: ${{ inputs.check-only }}
+          PATHS: ${{ inputs.paths }}
+        run: ruby .owpac-actions/release/scripts/find_version.rb
+
+  promote:
+    needs: version
+    if: needs.version.outputs.mode == 'release'
+    # The lock of the candidates: wait for the build of the release pull request, to copy its
+    # candidate. timeout-minutes does not count the time in the queue.
+    concurrency:
+      group: release-candidates
+      cancel-in-progress: false
+      queue: max
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      copied: ${{ steps.copy.outputs.copied }}
+    steps:
+      - *load-scripts
+      - *check-scripts
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Copy the candidate of the release pull request
+        id: copy
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TREE: ${{ needs.version.outputs.tree }}
+        run: ruby .owpac-actions/release/scripts/promote_candidate.rb
+
+  build:
+    needs: [version, promote]
+    if: >-
+      ${{ !cancelled() && needs.version.result == 'success' && (
+        needs.version.outputs.mode == 'check' ||
+        needs.version.outputs.mode == 'candidate' ||
+        (needs.version.outputs.mode == 'release' && needs.promote.outputs.copied != 'true')) }}
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ${{ inputs.runner-x64 }}
+          - platform: linux/arm64
+            arch: arm64
+            runner: ${{ inputs.runner-arm64 }}
+    name: build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    # The database of the start test. The container finds it at host.docker.internal. An empty
+    # image starts no service.
+    services:
+      postgres:
+        image: ${{ inputs.database == 'postgres' && 'postgres:16-alpine' || '' }}
+        env:
+          POSTGRES_USER: release
+          POSTGRES_PASSWORD: start-test
+          POSTGRES_DB: release_production
+        ports:
+          - 5432:5432
+        options: --health-cmd="pg_isready -U release" --health-interval=5s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'push' && needs.version.outputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        if: needs.version.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # In a release pull request, the revision label is the head of the branch release: the
+      # commit of main does not exist yet. The git tag of the release gives the commit of main, and
+      # com.owpac.source-tree gives the hash of the files of this commit.
+      # A pull request that only checks the image builds it in Docker. A release or a release pull
+      # request pushes the image by digest, with no tag, then pulls this exact image for the start
+      # test: the tested image is the pushed image. The job merge gives the tags only after the
+      # start test of the 2 platforms.
+      - name: Build the image in Docker, to check it
+        if: needs.version.outputs.push != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: release-start-test:${{ matrix.arch }}
+          labels: &labels |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.version.outputs.commit }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            com.owpac.source-tree=${{ needs.version.outputs.tree }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+      - name: Build, and push by digest with no tag
+        id: build
+        if: needs.version.outputs.push == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ needs.version.outputs.package }},push-by-digest=true,name-canonical=true,push=true
+          labels: *labels
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+      - name: Pull the pushed image, for the start test
+        if: needs.version.outputs.push == 'true'
+        env:
+          PACKAGE: ${{ needs.version.outputs.package }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          docker pull "$PACKAGE@$DIGEST"
+          docker tag "$PACKAGE@$DIGEST" "release-start-test:$ARCH"
+      # The scripts come after the build: the folder .owpac-actions must not go into the Docker
+      # context.
+      - *load-scripts
+      - *check-scripts
+      # With PostgreSQL, the container gets DATABASE_URL and the URLs of the cache, the queue and
+      # the cable. The database has only release_production: the entrypoint of a Rails image runs
+      # db:prepare, which makes the other databases.
+      - name: Start the image and check GET /up
+        env:
+          IMAGE_REFERENCE: release-start-test:${{ matrix.arch }}
+          START_DATABASE_URL: ${{ inputs.database == 'postgres' && 'postgres://release:start-test@host.docker.internal:5432/release_production' || '' }}
+          CONTAINER_ENVIRONMENT: ${{ inputs.container-environment }}
+        run: ruby .owpac-actions/release/scripts/check_image_starts.rb
+      - name: Keep the digest
+        if: needs.version.outputs.push == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      # overwrite: a new run of the failed jobs uploads the digest again. The 7 days let a new run
+      # of one platform find the digest of the other platform.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.version.outputs.push == 'true'
+        with:
+          name: digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  merge:
+    needs: [version, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.version.outputs.push == 'true' }}
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - *load-scripts
+      - *check-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Join the images of the 2 platforms
+        env:
+          MODE: ${{ needs.version.outputs.mode }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TREE: ${{ needs.version.outputs.tree }}
+          DIGESTS: ${{ runner.temp }}/digests
+        run: ruby .owpac-actions/release/scripts/join_images.rb
+
+  publish:
+    needs: [version, promote, merge]
+    if: >-
+      ${{ !cancelled() && needs.version.outputs.mode == 'release' && (
+        needs.promote.outputs.copied == 'true' || needs.merge.result == 'success') }}
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # fetch-depth 0 also fetches the tags. git push uses the credentials of the checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - *load-scripts
+      - *check-scripts
+      # git-cliff writes the notes of the release. If it does not run, the notes use the section of
+      # CHANGELOG.md: an error of its install must not stop the release.
+      - name: Install git-cliff
+        continue-on-error: true
+        run: ruby .owpac-actions/release/scripts/install_git_cliff.rb
+      - name: Tag the commit and publish the release
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ needs.version.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPOSITORY: ${{ github.repository }}
+          PROJECT_NAME: ${{ inputs.name }}
+        run: ruby .owpac-actions/release/scripts/publish_release.rb
+
+  cleanup:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    # The lock of the candidates: the package does not change between the list of its versions and
+    # its delete.
+    concurrency:
+      group: release-candidates
+      cancel-in-progress: false
+      queue: max
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # fetch-depth 0 also fetches the tags: the script reads the trees and the commit dates of the
+      # release tags.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - *load-scripts
+      - *check-scripts
+      # The script reads the index of each candidate: it keeps the platform images of the newer
+      # candidates.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Delete the candidates of the published versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ruby .owpac-actions/release/scripts/delete_candidates.rb

@@ -1,0 +1,19 @@
+# The merge of the release pull request of owpac/actions each day at 19:00 UTC, with the reusable
+# workflow release-merge.yml of this commit.
+name: self-release-merge
+
+on:
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-merge:
+    uses: ./.github/workflows/release-merge.yml
+    with:
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

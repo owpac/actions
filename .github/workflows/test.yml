@@ -1,0 +1,94 @@
+# The CI of owpac/actions, for each pull request: the tests and the lint of the release scripts, the
+# lint of the workflows, and an integration test of release-docker.yml.
+#
+# The integration test calls release-docker.yml of this commit with a minimal image
+# (release/test/fixtures/docker): one time with PostgreSQL, one time with SQLite. check-only builds
+# and starts the image on the 2 platforms, with no push and no release: also in the release pull
+# request.
+name: test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  minitest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Ruby of the runner (3.2) runs the scripts in the workflows: the tests use it too.
+      - name: Test the scripts with minitest
+        working-directory: release
+        run: |
+          ruby -v
+          ruby -Iscripts -Itest -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
+
+  rubocop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Ruby of mise.toml. .rubocop.yml sets the Ruby of the runners (3.2) for the lint.
+      - uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+        with:
+          bundler-cache: true
+      - name: Lint the scripts with rubocop
+        run: bundle exec rubocop -f github
+
+  actionlint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image has shellcheck: actionlint also checks the scripts of the steps run.
+      # .github/actionlint.yaml ignores the features of GitHub that actionlint does not know.
+      - name: Lint the workflows with actionlint
+        run: docker run --rm --volume "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [postgres, sqlite]
+    uses: ./.github/workflows/release-docker.yml
+    # GitHub checks the permissions of each job of release-docker.yml, also of the jobs that do
+    # not run. check-only pushes nothing.
+    permissions:
+      contents: write
+      packages: write
+    with:
+      database: ${{ matrix.database }}
+      context: release/test/fixtures/docker
+      paths: |
+        release/**
+        .github/workflows/test.yml
+      container-environment: |
+        SECRET_KEY_BASE=<random>
+      check-only: true
+
+  # One check for the ruleset of main: the result of the 2 integration tests.
+  integration-result:
+    needs: integration
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the result of the integration tests
+        env:
+          RESULT: ${{ needs.integration.result }}
+        run: |
+          echo "The integration tests: $RESULT."
+          [ "$RESULT" = success ]
