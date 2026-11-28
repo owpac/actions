@@ -15,8 +15,11 @@
 #
 # The script pushes and opens the pull request with the token of a GitHub App (GH_TOKEN, and the
 # credentials of the checkout). GitHub starts the checks of this pull request, like for a person.
-# APP_SLUG gives the slug of the App: the commit has the name of the App. REPOSITORY and
-# PROJECT_NAME give the configuration of git-cliff (cliff.rb).
+# APP_SLUG gives the slug of the App: the commit has the name of the App. REPOSITORY, PROJECT_NAME
+# and FIRST_RELEASE_AFTER_SHA give the configuration of git-cliff (cliff.rb).
+#
+# GitHub refuses the body of a pull request with more than 65536 characters. If the notes make the
+# body too long, the body gives a link to CHANGELOG.md of the branch release.
 #
 #   RELEASE_PR_DRY_RUN=1   print the version and the changelog, and change nothing
 require "time"
@@ -28,6 +31,10 @@ module ReleasePr
   RELEASE_COMMIT_PREFIX = "chore: release "
   RELEASE_BRANCH = "release"
   VERSION_PATTERN = /\A(\d{4})\.(\d+)\.(\d+)\z/
+  # The limit of GitHub for the body of a pull request, in characters. The script compares the
+  # bytes: a character has 1 byte or more.
+  PULL_REQUEST_BODY_LIMIT = 65_536
+  RECOVERY_HELP = "https://github.com/owpac/actions#recover-a-failed-release"
   PULL_REQUEST_HELP = <<~TEXT.strip
     Merge this pull request to release %<version>s. The workflow release-pr updates it after each push to main, and each day.
     The workflow release-merge merges it each day at 19:00 UTC, if all the checks pass. To stop the release, convert it to a draft.
@@ -51,6 +58,21 @@ module ReleasePr
   # The highest version in the tags, or nil. The other tags have no effect.
   def last_release(tags)
     tags.grep(VERSION_PATTERN).max_by { |tag| version_key(tag) }
+  end
+
+  # The lowest version in the tags, or nil.
+  def first_release(tags)
+    tags.grep(VERSION_PATTERN).min_by { |tag| version_key(tag) }
+  end
+
+  # Raises ArgumentError if the commit after_sha is not before the first release tag (or before
+  # HEAD, with no release tag). The range after_sha..HEAD must have all the releases.
+  def check_first_release_after_sha(after_sha, tags, run:)
+    limit = first_release(tags) || "HEAD"
+    run.call([ "git", "merge-base", "--is-ancestor", after_sha, limit ])
+  rescue Actions::CommandError
+    raise ArgumentError, "The commit #{after_sha} of the input first-release-after-sha is not in the history of #{limit}: " \
+                         "give a commit before the first release."
   end
 
   # The version of the next release: the month in UTC, and the next number in this month.
@@ -104,10 +126,10 @@ module ReleasePr
   end
 
   # Writes all of CHANGELOG.md again, from the release tags, with the configuration of git-cliff at
-  # the path config. The commits after the last release go into the section of version. A manual
-  # change of the file does not stay.
-  def write_changelog(version, config:, run:)
-    run.call(Cliff.command(config, "--tag", version, "--output", "CHANGELOG.md"))
+  # the path config, and the commits of range (all the commits if range is empty). The commits after
+  # the last release go into the section of version. A manual change of the file does not stay.
+  def write_changelog(version, config:, range:, run:)
+    run.call(Cliff.command(config, *range, "--tag", version, "--output", "CHANGELOG.md"))
     File.write("CHANGELOG.md", add_blank_lines(File.read("CHANGELOG.md")))
   end
 
@@ -126,10 +148,22 @@ module ReleasePr
     run.call([ "git", "push", "--quiet", "--force", "origin", RELEASE_BRANCH ])
   end
 
+  # The body of the release pull request: the help, then the notes. If the body is too long for
+  # GitHub, the notes become a link to CHANGELOG.md of the branch release.
+  def pull_request_body(version, notes, repository:)
+    help = format(PULL_REQUEST_HELP, version: version)
+    body = "#{help}\n\n#{notes}\n"
+    return body if body.bytesize <= PULL_REQUEST_BODY_LIMIT
+
+    say("the notes have #{notes.bytesize} bytes: the pull request gives a link to CHANGELOG.md")
+    changelog_url = "https://github.com/#{repository}/blob/#{RELEASE_BRANCH}/CHANGELOG.md"
+    "#{help}\n\nThe notes are too long for the pull request: read [CHANGELOG.md](#{changelog_url}) of the branch #{RELEASE_BRANCH}.\n"
+  end
+
   # Opens the release pull request, or updates the open one.
-  def open_or_update_pull_request(version, notes, run:)
+  def open_or_update_pull_request(version, notes, repository:, run:)
     title = "#{RELEASE_COMMIT_PREFIX}#{version}"
-    body = "#{format(PULL_REQUEST_HELP, version: version)}\n\n#{notes}\n"
+    body = pull_request_body(version, notes, repository: repository)
     number = open_pull_request_number(run: run)
     if number.empty?
       run.call([ "gh", "pr", "create", "--base", "main", "--head", RELEASE_BRANCH, "--title", title, "--body", body ])
@@ -144,13 +178,18 @@ module ReleasePr
     tags = run.call([ "git", "tag", "--list" ]).lines(chomp: true)
     # The merge of the release pull request: the workflow release publishes this version now.
     if current != UNRELEASED_VERSION && !tags.include?(current)
-      say("the release #{current} has no tag yet: the workflow release publishes it")
+      say("the release #{current} has no tag yet: the workflow release publishes it. If the release failed, read #{RECOVERY_HELP}")
       return 0
     end
 
+    after_sha = Cliff.first_release_after_sha_from_environment
+    check_first_release_after_sha(after_sha, tags, run: run) unless after_sha.empty?
+    # All of CHANGELOG.md starts after after_sha. The commits of a release come after the previous
+    # release tag: after_sha changes only the first release.
+    changelog_range = Cliff.range_after(after_sha, "HEAD")
     last = last_release(tags)
     last_name = last.nil? ? "(none)" : last
-    commit_range = last.nil? ? [] : [ "#{last}..HEAD" ]
+    commit_range = last.nil? ? changelog_range : [ "#{last}..HEAD" ]
     subjects = run.call([ "git", "log", "--format=%s", *commit_range ]).lines(chomp: true)
     unless commits_to_release?(subjects)
       say("no commit after the release #{last_name}: no release pull request")
@@ -171,10 +210,10 @@ module ReleasePr
     end
 
     File.write("VERSION", "#{version}\n")
-    write_changelog(version, config: config, run: run)
+    write_changelog(version, config: config, range: changelog_range, run: run)
 
     push_release_branch(version, run: run)
-    open_or_update_pull_request(version, notes, run: run)
+    open_or_update_pull_request(version, notes, repository: Actions.read_environment("REPOSITORY"), run: run)
     say("the pull request releases #{version}")
     0
   end

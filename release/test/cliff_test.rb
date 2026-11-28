@@ -20,6 +20,37 @@ class CliffTest < Minitest::Test
     refute_match Cliff::PLACEHOLDER, config
   end
 
+  def test_template_gets_the_first_release_after_sha
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    config = Cliff.fill(File.read(Cliff::TEMPLATE), name: "Example", repository: "owpac/example", first_release_after_sha: sha)
+
+    assert_includes config, %({% if "#{sha}" and)
+    assert_includes config, "https://github.com/owpac/example/commit/#{sha}"
+  end
+
+  # An empty text is false in the condition of the template: no line for the git history.
+  def test_template_with_no_first_release_after_sha_gets_an_empty_text
+    config = Cliff.fill(File.read(Cliff::TEMPLATE), name: "Example", repository: "owpac/example")
+
+    assert_includes config, %({% if "" and)
+  end
+
+  def test_first_release_after_sha_is_a_full_sha_or_empty
+    sha = "0123456789ABCDEF0123456789abcdef01234567"
+
+    assert_equal sha, Cliff.first_release_after_sha(" #{sha} ")
+    assert_equal "", Cliff.first_release_after_sha("")
+    [ "0123456", "main", "#{sha}0" ].each do |value|
+      error = assert_raises(ArgumentError) { Cliff.first_release_after_sha(value) }
+      assert_includes error.message, "must be a full commit SHA"
+    end
+  end
+
+  def test_range_after_a_sha
+    assert_equal [ "abc..HEAD" ], Cliff.range_after("abc", "HEAD")
+    assert_empty Cliff.range_after("", "HEAD")
+  end
+
   def test_unknown_placeholder_is_an_error
     error = assert_raises(ArgumentError) { Cliff.fill("@PROJECT_NAME@ @OWNER@", name: "Example", repository: "owpac/example") }
     assert_includes error.message, "@OWNER@"

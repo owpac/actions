@@ -3,6 +3,8 @@ require_relative "test_helper"
 require_relative "../scripts/release_pr"
 
 class ReleasePrTest < Minitest::Test
+  include CaptureOutput
+
   NOVEMBER = Time.utc(2026, 11, 22, 12, 0)
 
   def test_last_release_sorts_the_numbers
@@ -98,11 +100,82 @@ class ReleasePrTest < Minitest::Test
           ""
         end
 
-        ReleasePr.write_changelog("2026.11.3", config: "/tmp/cliff.toml", run: run)
+        ReleasePr.write_changelog("2026.11.3", config: "/tmp/cliff.toml", range: [], run: run)
 
         assert_equal [ [ "git", "cliff", "--config", "/tmp/cliff.toml", "--tag", "2026.11.3", "--output", "CHANGELOG.md" ] ], calls
         assert_equal "# Changelog\n\n## [2026.11.2]\n- a\n- late commit\n\n## [2026.11.1]\n- b\n", File.read("CHANGELOG.md")
       end
     end
+  end
+
+  # With the input first-release-after-sha, all of CHANGELOG.md starts after this commit.
+  def test_changelog_with_a_range_gives_the_range_to_git_cliff
+    Dir.mktmpdir do |directory|
+      Dir.chdir(directory) do
+        calls = []
+        run = lambda do |command|
+          calls << command
+          File.write("CHANGELOG.md", "# Changelog")
+          ""
+        end
+
+        ReleasePr.write_changelog("2026.11.1", config: "/tmp/cliff.toml", range: [ "#{AFTER_SHA}..HEAD" ], run: run)
+
+        assert_equal [ "git", "cliff", "--config", "/tmp/cliff.toml", "#{AFTER_SHA}..HEAD", "--tag", "2026.11.1", "--output", "CHANGELOG.md" ], calls.first
+      end
+    end
+  end
+
+  AFTER_SHA = "0123456789abcdef0123456789abcdef01234567"
+  IS_ANCESTOR = [ "git", "merge-base", "--is-ancestor", AFTER_SHA ]
+
+  def test_first_release_after_sha_must_be_before_the_first_release_tag
+    runner = FakeRunner.new
+    ReleasePr.check_first_release_after_sha(AFTER_SHA, [ "2026.11.10", "2026.11.9", "v1.0.0" ], run: runner)
+
+    assert_equal [ IS_ANCESTOR + [ "2026.11.9" ] ], runner.calls
+  end
+
+  def test_first_release_after_sha_with_no_tag_must_be_before_head
+    runner = FakeRunner.new
+    ReleasePr.check_first_release_after_sha(AFTER_SHA, [], run: runner)
+
+    assert_equal [ IS_ANCESTOR + [ "HEAD" ] ], runner.calls
+  end
+
+  def test_first_release_after_sha_after_the_first_release_is_refused
+    runner = FakeRunner.new
+    runner.fail(IS_ANCESTOR, "")
+
+    error = assert_raises(ArgumentError) { ReleasePr.check_first_release_after_sha(AFTER_SHA, [ "2026.11.1" ], run: runner) }
+    assert_includes error.message, "is not in the history of 2026.11.1"
+  end
+
+  def test_body_gives_the_help_and_the_notes
+    body = ReleasePr.pull_request_body("2026.11.2", "### Features\n\n- add the menu", repository: "owpac/example")
+
+    assert body.start_with?("Merge this pull request to release 2026.11.2.")
+    assert body.end_with?("\n\n### Features\n\n- add the menu\n")
+  end
+
+  # GitHub refuses the body of a pull request with more than 65536 characters.
+  def test_notes_that_are_too_long_give_a_link_to_the_changelog
+    notes = "### Features\n\n#{"- add a page\n" * 6_000}"
+    body = nil
+    output = standard_output { body = ReleasePr.pull_request_body("2026.11.1", notes, repository: "owpac/example") }
+
+    assert body.start_with?("Merge this pull request to release 2026.11.1.")
+    assert body.end_with?("\n\nThe notes are too long for the pull request: read " \
+                          "[CHANGELOG.md](https://github.com/owpac/example/blob/release/CHANGELOG.md) of the branch release.\n")
+    refute_includes body, "- add a page"
+    assert_includes output, "the pull request gives a link to CHANGELOG.md"
+  end
+
+  def test_body_at_the_limit_stays
+    help = format(ReleasePr::PULL_REQUEST_HELP, version: "2026.11.1")
+    notes = "a" * (ReleasePr::PULL_REQUEST_BODY_LIMIT - help.bytesize - 3)
+
+    assert_equal ReleasePr::PULL_REQUEST_BODY_LIMIT, ReleasePr.pull_request_body("2026.11.1", notes, repository: "owpac/example").bytesize
+    standard_output { assert_includes ReleasePr.pull_request_body("2026.11.1", "#{notes}a", repository: "owpac/example"), "too long" }
   end
 end

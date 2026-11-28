@@ -25,6 +25,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The test of the template release/cliff.toml runs git-cliff.
+      - name: Install git-cliff
+        run: ruby release/scripts/install_git_cliff.rb
       # The Ruby of the runner (3.2) runs the scripts in the workflows: the tests use it too.
       - name: Test the scripts with minitest
         working-directory: release
