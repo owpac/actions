@@ -19,6 +19,10 @@ module PromoteCandidate
   # The error of docker buildx imagetools inspect for a tag that does not exist, also in a package
   # that does not exist (test of 2026-11-28).
   NOT_FOUND = /: not found$/
+  # After another error (a registry that does not answer, a refused token), the script reads the
+  # image again: READ_ATTEMPTS reads in total, READ_PAUSE_SECONDS between 2 reads.
+  READ_ATTEMPTS = 3
+  READ_PAUSE_SECONDS = 10
 
   module_function
 
@@ -31,26 +35,35 @@ module PromoteCandidate
   end
 
   # The values of the label com.owpac.source-tree in the platform images of reference, or nil if
-  # the registry has no image with this reference. Raises Actions::CommandError for another error:
-  # the job then fails, and no job changes the image.
-  def image_trees(reference, run:)
-    configs = JSON.parse(run.call([ "docker", "buildx", "imagetools", "inspect", "--format", "{{json .Image}}", reference ]))
+  # the registry has no image with this reference. After another error, the function reads the image
+  # again (READ_ATTEMPTS in total, pause between 2 reads). Then it raises Actions::CommandError: the
+  # job fails, and no job changes the image.
+  def image_trees(reference, run:, pause:)
+    attempt = 1
+    begin
+      output = run.call([ "docker", "buildx", "imagetools", "inspect", "--format", "{{json .Image}}", reference ])
+    rescue Actions::CommandError => error
+      return nil if error.stderr.match?(NOT_FOUND)
+      raise if attempt >= READ_ATTEMPTS
+
+      Actions.warning("The registry did not give #{reference} (read #{attempt} of #{READ_ATTEMPTS}): #{error.stderr.strip}")
+      attempt += 1
+      pause.call
+      retry
+    end
+    configs = JSON.parse(output)
     # An image of one platform gives its configuration. An index gives one configuration for each
     # platform: an attestation has the platform unknown/unknown and no label.
     return [ configs.dig("config", "Labels", TREE_LABEL) ] if configs.key?("config")
 
     configs.reject { |platform, _config| platform.start_with?("unknown") }.values.map { |config| config.dig("config", "Labels", TREE_LABEL) }.uniq
-  rescue Actions::CommandError => error
-    raise unless error.stderr.match?(NOT_FOUND)
-
-    nil
   end
 
   # True if version_image has the files tree: the job keeps this image. If the image has other
   # files, it is the image of a release that did not complete, with the same version number: the
   # function gives a warning and returns false, and the copy or the build replaces the image.
-  def version_ready?(version_image, tree, run:)
-    trees = image_trees(version_image, run: run)
+  def version_ready?(version_image, tree, run:, pause:)
+    trees = image_trees(version_image, run: run, pause: pause)
     return false if trees.nil?
 
     if trees == [ tree ]
@@ -64,10 +77,11 @@ module PromoteCandidate
   end
 
   # Gives the image of the files tree to image:version. Returns true if image:version has this
-  # image, and false if the jobs build and merge must make the image.
-  def promote(image:, candidate:, version:, tree:, run:)
+  # image, and false if the jobs build and merge must make the image. pause is a callable: the tests
+  # give a fake.
+  def promote(image:, candidate:, version:, tree:, run:, pause: -> { sleep READ_PAUSE_SECONDS })
     version_image = "#{image}:#{version}"
-    return true if version_ready?(version_image, tree, run: run)
+    return true if version_ready?(version_image, tree, run: run, pause: pause)
 
     candidate_image = "#{candidate}:tree-#{tree}"
     # A copy cannot create a package: GHCR refuses it (403). The first release of a package thus

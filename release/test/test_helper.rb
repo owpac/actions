@@ -23,6 +23,11 @@ class FakeRunner
     respond(prefix, Actions::CommandError.new(prefix, stderr))
   end
 
+  # Gives the responses in order to the commands of prefix. The last response stays.
+  def respond_in_order(prefix, responses)
+    @responses[prefix] = responses.dup
+  end
+
   # The calls that start with prefix.
   def calls_with(prefix)
     @calls.select { |command| command.first(prefix.size) == prefix }
@@ -34,6 +39,7 @@ class FakeRunner
     return "" if matching_prefixes.empty?
 
     response = @responses.fetch(matching_prefixes.max_by(&:size))
+    response = response.size > 1 ? response.shift : response.first if response.is_a?(Array)
     raise response if response.is_a?(Actions::CommandError)
 
     response

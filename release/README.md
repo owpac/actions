@@ -78,7 +78,7 @@ flowchart TD
   read -- "same files as the release" --> ready["ready: keep the image, no copy and no build"]
   read -- "other files" --> warn["warning: a release that did not complete"]
   read -- "not found" --> first
-  read -- "other error" --> stop["The job fails: no job changes the image"]
+  read -- "other error, 3 times" --> stop["The job fails: no job changes the image"]
   warn --> first{"IMAGE:latest exists?"}
   first -- "no: first release of the package" --> build["build and merge"]
   first -- yes --> c{"The candidate tree-HASH exists?"}
@@ -89,6 +89,7 @@ flowchart TD
 ```
 
 - A tag that does not exist and a package that does not exist give the same error, `not found` (test of 2026-11-28).
+- After another error (a registry that does not answer, a refused token), the job reads the image again: 3 reads in total, 10 s apart. Then it fails.
 - A copy from one source keeps the bytes of the index: the release has the digest of the candidate.
 - GHCR refuses a copy to a package that does not exist (HTTP 403). Thus the first release of a package builds its image.
 - The job `build` of a release runs only after a correct job `promote` with no output `ready`.

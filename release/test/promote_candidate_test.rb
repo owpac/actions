@@ -20,8 +20,9 @@ class PromoteCandidateTest < Minitest::Test
   end
 
   def promote
+    @pauses = 0
     @output = standard_output do
-      @ready = PromoteCandidate.promote(image: IMAGE, candidate: CANDIDATE, version: "2026.11.2", tree: TREE, run: @runner)
+      @ready = PromoteCandidate.promote(image: IMAGE, candidate: CANDIDATE, version: "2026.11.2", tree: TREE, run: @runner, pause: -> { @pauses += 1 })
     end
     @ready
   end
@@ -100,12 +101,25 @@ class PromoteCandidateTest < Minitest::Test
     assert_equal 1, copies.size
   end
 
-  # The script cannot know the image of the version: the job stops, and no job changes the image.
-  def test_error_of_the_registry_stops_the_job
+  # The script cannot know the image of the version: after 3 reads, the job stops, and no job
+  # changes the image.
+  def test_error_of_the_registry_stops_the_job_after_3_reads
     @runner.fail(INSPECT_TREES, "ERROR: unexpected status from HEAD request: 500 Internal Server Error")
 
     error = assert_raises(Actions::CommandError) { promote }
     assert_includes error.message, "500 Internal Server Error"
+    assert_equal 3, @runner.calls_with(INSPECT_TREES).size
+    assert_equal 2, @pauses
+    assert_empty copies
+  end
+
+  # A registry that answers again at the 2nd read.
+  def test_error_of_the_registry_then_an_answer_continues
+    @runner.respond_in_order(INSPECT_TREES, [ Actions::CommandError.new(INSPECT_TREES, "ERROR: 503 Service Unavailable"), JSON.generate(config(TREE)) ])
+
+    assert promote
+    assert_equal 1, @pauses
+    assert_includes @output, "::warning::The registry did not give #{VERSION_IMAGE} (read 1 of 3)"
     assert_empty copies
   end
 
