@@ -29,11 +29,14 @@ module MergeReleasePr
     nil
   end
 
-  # The open pull request of the branch release, or nil. GitHub computes the merge state later:
-  # the first read after a push can give UNKNOWN, thus the function reads the state again.
+  # The open pull request of the branch release of this repository, or nil. A pull request from
+  # a fork can also have a branch named release: the App must never merge it. GitHub computes the
+  # merge state later: the first read after a push can give UNKNOWN, thus the function reads the
+  # state again.
   def read_release_pull_request(run:)
-    fields = "number,title,isDraft,mergeStateStatus,headRefOid"
+    fields = "number,title,isDraft,mergeStateStatus,headRefOid,isCrossRepository"
     pull_requests = JSON.parse(run.call([ "gh", "pr", "list", "--head", "release", "--base", "main", "--state", "open", "--json", fields ]))
+    pull_requests = pull_requests.reject { |pull_request| pull_request.fetch("isCrossRepository") }
     return nil if pull_requests.empty?
 
     data = pull_requests.first

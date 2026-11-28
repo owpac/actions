@@ -60,6 +60,13 @@ class ReleasePrTest < Minitest::Test
     assert ReleasePr.up_to_date?("2026.11.2", run: release_branch_runner)
   end
 
+  def test_pull_request_of_a_fork_is_not_the_release_pull_request
+    runner = release_branch_runner
+    ReleasePr.open_pull_request_number(run: runner)
+
+    assert_equal "map(select(.isCrossRepository | not)) | .[0].number // empty", runner.calls.last.last
+  end
+
   # The push passed, but gh pr create did not, or a person closed the pull request.
   def test_branch_with_no_open_pull_request_is_not_up_to_date
     refute ReleasePr.up_to_date?("2026.11.2", run: release_branch_runner(open_pull_request: ""))

@@ -13,7 +13,8 @@
 # pull request always builds its candidate.
 #
 # CHECK_ONLY=true gives the mode check to each pull request, also the release pull request, and
-# the mode none to a push: the tests of owpac/actions push no image and release nothing.
+# the mode none to a push: the tests of owpac/actions push no image and release nothing. A push to
+# another branch than main, and each other event, give the mode none.
 # IMAGE and CANDIDATE are optional: a release with no image gives no package.
 #
 # Outputs: mode, version, commit, tree, package (where the build pushes) and push (true or false).
@@ -22,6 +23,7 @@ require_relative "actions"
 module FindVersion
   UNRELEASED_VERSION = "0.0.0"
   RELEASE_BRANCH = "release"
+  MAIN_BRANCH = "main"
   # The files that change the image or its start, relative to the root of the repository:
   #   - the files that the Dockerfile reads before COPY . . (the build of the gems);
   #   - the files that only the start of the image reads: the production settings, and the schemas
@@ -112,9 +114,22 @@ module FindVersion
   end
 
   # The globs of the input paths: one glob on each line. The empty lines and the lines that start
-  # with # have no effect.
+  # with # have no effect. A glob with ! or [ gives a warning: glob_pattern reads these characters
+  # as text.
   def parse_globs(text)
-    text.each_line(chomp: true).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
+    globs = text.each_line(chomp: true).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
+    globs.select { |glob| glob.match?(/[!\[]/) }.each do |glob|
+      Actions.warning("The glob #{glob.inspect} of the input paths has ! or [: the filter reads these characters as text.")
+    end
+    globs
+  end
+
+  # The kind of the event of the run: :main_push for a push to main, :pull_request, or :other.
+  def event_kind(event, ref)
+    return :main_push if event == "push" && ref == "refs/heads/#{MAIN_BRANCH}"
+    return :pull_request if event == "pull_request"
+
+    :other
   end
 
   # The changed files that match a glob.
@@ -153,12 +168,18 @@ module FindVersion
     check_only = ENV["CHECK_ONLY"] == "true"
     version = File.read("VERSION").strip
 
-    if Actions.read_environment("EVENT") == "push"
+    case event_kind(Actions.read_environment("EVENT"), Actions.read_environment("REF"))
+    when :main_push
       # The release is the commit that wrote VERSION (the merge of "chore: release"), not the head
       # of main: GitHub can cancel the run of this commit when a newer push waits.
       commit = run.call([ "git", "log", "-1", "--format=%H", "--", "VERSION" ])
       Actions.log("Check only: no release.") if check_only
       mode = check_only ? "none" : find_push_mode(version, commit, repository: repository, run: run)
+      built_commit = commit
+    when :other
+      Actions.warning("Only a push to #{MAIN_BRANCH} and a pull request can build or release: no build.")
+      commit = run.call([ "git", "rev-parse", "HEAD" ])
+      mode = "none"
       built_commit = commit
     else
       commit = Actions.read_environment("HEAD_SHA")
@@ -170,7 +191,8 @@ module FindVersion
       # The checkout of a pull request is its merge with the base branch: the build uses these
       # files, and HEAD^1 is the base branch.
       if mode == "check"
-        changed_files = run.call([ "git", "diff", "--name-only", "HEAD^1", "HEAD" ]).lines(chomp: true)
+        # --no-renames: a file that moves gives its old path and its new path.
+        changed_files = run.call([ "git", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD" ]).lines(chomp: true)
         mode = filter_check(changed_files, IMAGE_FILES + parse_globs(ENV.fetch("PATHS", "")))
       end
       built_commit = "HEAD"

@@ -41,6 +41,8 @@ To stop the releases, convert the release pull request to a draft. `release-merg
 
 After the first release of a Docker image, give the repository the role Admin on the package of the candidates (package settings, Manage Actions access). If not, the job cleanup cannot delete the candidates.
 
+The owner and the name of the repository must be lowercase: GHCR accepts only lowercase names, and the name of the image is `ghcr.io/<owner>/<repository>`.
+
 ### Pin a release of owpac/actions
 
 Give the commit of a release tag of owpac/actions, with the version in a comment:
@@ -203,13 +205,17 @@ A pull request builds the image only if it changes one of these files, relative 
 - `config/environments/production.rb`, `config/database.yml`, `config/puma.rb`, `config/cable.yml`, `config/cache.yml`, `config/queue.yml`, `config/recurring.yml` and `db/*_schema.rb`: the files that only the start of the image reads.
 - `VERSION` and `.github/workflows/release*.yml`.
 
-The input `paths` adds more globs. A glob uses the syntax of the filter `paths` of GitHub: `*` gives each character except `/`, `**` gives each character, and `?` gives one character except `/`. The release pull request always builds its candidate.
+The input `paths` adds more globs. A glob uses a part of the syntax of the filter `paths` of GitHub: `*` gives each character except `/`, `**` gives each character, and `?` gives one character except `/`. The filter reads `!` and `[` as text, and gives a warning. The release pull request always builds its candidate.
+
+The workflow builds or releases only for a push to `main` and for a pull request. Another event gives no build.
 
 The list `IMAGE_FILES` of [`find_version.rb`](release/scripts/find_version.rb) gives the default files.
 
 ## The start test
 
 Each build starts the image before any push, and sends `GET /up` to the port 3000. After the first answer, the test waits 15 s. Then the container must still run and answer again. An image that does not start never gets a tag.
+
+The test sends `GET /up` over HTTP, and accepts only the status 200. If the project has `config.force_ssl = true`, exclude `/up` from the redirect to HTTPS, as the template of Rails shows: `config.ssl_options = { redirect: { exclude: ->(request) { request.path == "/up" } } }`.
 
 - With `database: postgres`, a PostgreSQL 16 service runs on the runner. The container gets `DATABASE_URL`, `CACHE_DATABASE_URL`, `QUEUE_DATABASE_URL` and `CABLE_DATABASE_URL`. The database has only `release_production`: the entrypoint of the image must run `db:prepare`, which makes the other databases.
 - With `database: sqlite`, no service runs.

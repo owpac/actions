@@ -12,6 +12,23 @@ class MergeReleasePrTest < Minitest::Test
     MergeReleasePr.refusal_reason(pull_request, head_parent: head_parent, main_head: MAIN_HEAD)
   end
 
+  def test_pull_request_of_a_fork_is_never_read
+    runner = FakeRunner.new
+    fork = { "number" => 9, "title" => "chore: release 2026.12.1", "isDraft" => false, "mergeStateStatus" => "CLEAN", "headRefOid" => "f0rk", "isCrossRepository" => true }
+    own = { "number" => 6, "title" => "chore: release 2026.11.2", "isDraft" => false, "mergeStateStatus" => "CLEAN", "headRefOid" => "h3ad", "isCrossRepository" => false }
+    runner.respond([ "gh", "pr", "list" ], JSON.generate([ fork, own ]))
+
+    assert_equal 6, MergeReleasePr.read_release_pull_request(run: runner).number
+  end
+
+  def test_only_a_pull_request_of_a_fork_gives_no_pull_request
+    runner = FakeRunner.new
+    fork = { "number" => 9, "title" => "chore: release 2026.12.1", "isDraft" => false, "mergeStateStatus" => "CLEAN", "headRefOid" => "f0rk", "isCrossRepository" => true }
+    runner.respond([ "gh", "pr", "list" ], JSON.generate([ fork ]))
+
+    assert_nil MergeReleasePr.read_release_pull_request(run: runner)
+  end
+
   def test_ready_pull_request_is_merged
     assert_nil reason(pull_request)
   end

@@ -37,6 +37,7 @@ jobs:
         id: find
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: ruby release/scripts/find_version.rb

@@ -154,6 +154,7 @@ jobs:
         id: find
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           HEAD_REF: ${{ github.head_ref }}

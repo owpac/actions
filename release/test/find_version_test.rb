@@ -95,6 +95,27 @@ class FindVersionTest < Minitest::Test
     assert_equal [ "app/assets/**", "lib/tasks/*.rake" ], FindVersion.parse_globs("  app/assets/**\n\n# the tasks\nlib/tasks/*.rake\n")
   end
 
+  def test_glob_with_a_negation_gives_a_warning
+    output = standard_output { FindVersion.parse_globs("!docs/**\nconfig/[ab].yml") }
+
+    assert_includes output, %(::warning::The glob "!docs/**")
+    assert_includes output, %(::warning::The glob "config/[ab].yml")
+  end
+
+  def test_kind_of_each_event
+    expected_kinds = {
+      [ "push", "refs/heads/main" ] => :main_push,
+      [ "push", "refs/heads/feature" ] => :other,
+      [ "push", "refs/tags/2026.11.1" ] => :other,
+      [ "pull_request", "refs/pull/7/merge" ] => :pull_request,
+      [ "workflow_dispatch", "refs/heads/main" ] => :other
+    }
+
+    expected_kinds.each do |(event, ref), kind|
+      assert_equal kind, FindVersion.event_kind(event, ref), "#{event} #{ref}"
+    end
+  end
+
   def test_pull_request_that_changes_a_file_of_the_image_builds_it
     output = standard_output { @mode = FindVersion.filter_check([ "app/models/a.rb", "Gemfile.lock" ], FindVersion::IMAGE_FILES) }
 
