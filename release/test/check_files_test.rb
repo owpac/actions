@@ -17,7 +17,7 @@ class CheckFilesTest < Minitest::Test
 
   def write_part(build, files)
     files.each do |name, content|
-      path = File.join(@parts, "release-files-part-#{build}", name)
+      path = File.join(@parts, build, name)
       FileUtils.mkdir_p(File.dirname(path))
       File.write(path, content)
     end

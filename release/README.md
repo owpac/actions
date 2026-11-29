@@ -162,7 +162,7 @@ flowchart TD
 - A release pull request builds the head of the pull request, not its merge with `main`. The squash merge on `main` has the same files: the release commit has the same key.
 - The candidate is the artifact `release-files-<version>-<key>`. It has the folder `files/` and the file `manifest.sha256`, with the SHA-256 of each file.
 - `find_candidate.rb` keeps only an artifact that has not expired, from a run of the branch `release` of the repository. A fork can also have a branch `release`, and its run can upload an artifact with the same name.
-- Each build uploads its files in the artifact `release-files-part-<name>` (1 day), in a folder with the name of the build. The job `candidate` joins these parts.
+- Each build uploads its files in the artifact `release-files-part-<key>-<name>` (1 day), in a folder with the name of the build. The job `candidate` joins the parts of its key: 2 calls of the workflow in the same run do not mix their parts.
 
 ### The concurrency groups of release-files.yml
 

@@ -253,10 +253,11 @@ jobs:
           version: ${{ needs.version.outputs.version }}
           output-directory: ${{ runner.temp }}/release-files/${{ matrix.name }}
       # The artifact has the folder of the build: the job candidate finds the files of each build in
-      # its own folder. overwrite: a new run of the failed jobs uploads the files again.
+      # its own folder. The name has the key: 2 calls of this workflow in the same run have their own
+      # parts. overwrite: a new run of the failed jobs uploads the files again.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-files-part-${{ matrix.name }}
+          name: release-files-part-${{ needs.version.outputs.key }}-${{ matrix.name }}
           path: ${{ runner.temp }}/release-files/
           if-no-files-found: error
           include-hidden-files: true
@@ -276,7 +277,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/parts
-          pattern: release-files-part-*
+          pattern: release-files-part-${{ needs.version.outputs.key }}-*
           merge-multiple: true
       - name: Check the files of the builds
         env:
