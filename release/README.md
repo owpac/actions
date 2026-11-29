@@ -1,0 +1,133 @@
+# The release scripts
+
+This folder has the implementation of the reusable workflows: the Ruby scripts of each job, their tests, and the template of git-cliff. The [README at the root](../README.md) tells how a project uses the workflows. This file tells how they work.
+
+The scripts use only the standard library of Ruby, and the Ruby of the runners (3.2). Each job loads the scripts of the commit of its workflow (`job.workflow_sha`), in the folder `.owpac-actions`.
+
+## The files
+
+| File | Job | Work |
+|------|-----|------|
+| [`scripts/actions.rb`](scripts/actions.rb) | all | The shared helpers: run a command, read a variable, write an output, a warning or an error. |
+| [`scripts/release_tags.rb`](scripts/release_tags.rb) | `release-pr`, `publish`, `latest`, `cleanup` | The release tags `YYYY.M.N`: sort them, and find the newest, the oldest and the previous release. |
+| [`scripts/release_pr.rb`](scripts/release_pr.rb) | `release-pr` | Finds the next version, writes `VERSION` and `CHANGELOG.md` on the branch `release`, and opens or updates its pull request. |
+| [`scripts/merge_release_pr.rb`](scripts/merge_release_pr.rb) | `release-merge` | Merges the release pull request if it is CLEAN, not a draft, and on the head of `main`. |
+| [`scripts/find_version.rb`](scripts/find_version.rb) | `version` | Finds the mode of the run, the version, the release commit and its tree. |
+| [`scripts/check_image_starts.rb`](scripts/check_image_starts.rb) | `build` | Starts the image and sends `GET /up` 2 times, 15 s apart. |
+| [`scripts/join_images.rb`](scripts/join_images.rb) | `merge` | Joins the images of the 2 platforms in one tag. |
+| [`scripts/promote_candidate.rb`](scripts/promote_candidate.rb) | `promote` | Gives the image of the release files to `IMAGE:<version>`: it keeps an earlier image, or copies the candidate. |
+| [`scripts/publish_release.rb`](scripts/publish_release.rb) | `publish` | Pushes the tag, then publishes the GitHub release with the notes of git-cliff. |
+| [`scripts/tag_latest.rb`](scripts/tag_latest.rb) | `latest` | Gives `IMAGE:latest` the digest of `IMAGE:<version>`, if the version is the newest release tag. It reads the tags with the API of GitHub: the job has no checkout of the project. |
+| [`scripts/delete_candidates.rb`](scripts/delete_candidates.rb) | `cleanup` | Deletes the candidates of the published versions. |
+| [`scripts/install_git_cliff.rb`](scripts/install_git_cliff.rb) | `release-pr`, `publish`, `minitest` | Installs the fixed version of git-cliff, and checks its SHA-512. |
+| [`scripts/cliff.rb`](scripts/cliff.rb), [`cliff.toml`](cliff.toml) | `release-pr`, `publish` | The template of git-cliff, and the copy for the project. |
+
+## From a push to a release
+
+```mermaid
+flowchart TD
+  push["Push to main"] --> pr["release-pr: VERSION, CHANGELOG.md, branch release"]
+  pr --> cand["Run of the release pull request: build, start test, candidate tree-HASH"]
+  cand --> merge{"release-merge: CLEAN, not a draft, on the head of main?"}
+  merge -- no --> wait["Next day"]
+  merge -- yes --> main["Squash merge: the release commit on main"]
+  main --> version["version: mode release"]
+  version --> promote["promote: keep, copy, or nothing"]
+  promote -- "ready" --> publish
+  promote -- "not ready" --> build["build and merge: fallback build, start test"]
+  build --> publish["publish: tag, then GitHub release"]
+  publish --> latest["latest: IMAGE:latest"]
+  publish --> cleanup["cleanup: delete the published candidates"]
+```
+
+A merge squashes the release pull request: the commit on `main` is new, but it has the same files. Thus a candidate has the hash of its files (`git rev-parse HEAD^{tree}`) in its tag and in the label `com.owpac.source-tree`, not the hash of a commit.
+
+## The modes
+
+`find_version.rb` gives the mode of each run of `release-docker.yml`:
+
+| Event | Mode | Jobs |
+|-------|------|------|
+| Push to `main`, the version of `VERSION` has no complete release | `release` | `promote`, `build` and `merge` if necessary, `publish`, `latest`, `cleanup` |
+| Push to `main`, the version is released, or `VERSION` has `0.0.0` | `none` | none |
+| The release pull request (branch `release` of the repository) | `candidate` | `build`, `merge` (push to `CANDIDATE`) |
+| Another pull request that changes a file of the image | `check` | `build` (no push) |
+| Another pull request, or another event | `none` | none |
+
+A release is complete when the GitHub release exists, because the job `publish` creates it last. Thus, for a push to `main`:
+
+```mermaid
+flowchart TD
+  v{"VERSION is 0.0.0?"} -- yes --> none1["none"]
+  v -- no --> tag{"The version has a tag?"}
+  tag -- no --> rel1["release"]
+  tag -- yes --> same{"The tag is on the release commit?"}
+  same -- no --> none2["none"]
+  same -- yes --> gh{"The GitHub release exists?"}
+  gh -- no --> rel2["release: complete it"]
+  gh -- yes --> none3["none"]
+```
+
+The release commit is the last commit that changed `VERSION` (`git log -1 -- VERSION`), not the head of `main`. A run of a newer push releases the same commit.
+
+## The decision of the job promote
+
+```mermaid
+flowchart TD
+  read{"Read the label com.owpac.source-tree of IMAGE:VERSION"}
+  read -- "same files as the release" --> ready["ready: keep the image, no copy and no build"]
+  read -- "other files" --> warn["warning: a release that did not complete"]
+  read -- "not found" --> first
+  read -- "other error, 3 times" --> stop["The job fails: no job changes the image"]
+  warn --> first{"IMAGE:latest exists?"}
+  first -- "no: first release of the package" --> build["build and merge"]
+  first -- yes --> c{"The candidate tree-HASH exists?"}
+  c -- no --> build
+  c -- yes --> copy{"Copy the candidate to IMAGE:VERSION"}
+  copy -- done --> ready2["ready"]
+  copy -- error --> build
+```
+
+- A tag that does not exist and a package that does not exist give the same error, `not found` (test of 2026-11-28).
+- After another error (a registry that does not answer, a refused token), the job reads the image again: 3 reads in total, 10 s apart. Then it fails.
+- A copy from one source keeps the bytes of the index: the release has the digest of the candidate.
+- GHCR refuses a copy to a package that does not exist (HTTP 403). Thus the first release of a package builds its image.
+- The job `build` of a release runs only after a correct job `promote` with no output `ready`.
+
+## The images
+
+| Tag | Who gives it | When |
+|-----|--------------|------|
+| `CANDIDATE:tree-<hash>` | the job `merge` of the release pull request | after the start test of the 2 platforms |
+| `IMAGE:<version>` | the job `promote` (copy) or the job `merge` (fallback build) | before the job `publish` |
+| `IMAGE:latest` | the job `latest` | after a correct job `publish`, if the version is the newest release tag |
+
+The build pushes each platform by digest, with no tag. Then it pulls this exact image for the start test: the tested image is the pushed image. Each image has the labels `org.opencontainers.image.revision`, `org.opencontainers.image.version` and `com.owpac.source-tree`.
+
+`CANDIDATE` is a separate package (`ghcr.io/<owner>/<repository>-candidate`): the job `cleanup` can never delete a release.
+
+## The concurrency groups
+
+| Group | Runs | Effect |
+|-------|------|--------|
+| `release-main` | each push to `main` | One release at a time: two runs never read the same last tag. |
+| `release-candidates` (`queue: max`) | the release pull request, and the jobs `promote` and `cleanup` | `promote` waits for the build of the head of the pull request. `cleanup` never deletes the package during a build. |
+| `release-<ref>-<database>` | each other pull request | The pull requests never cancel a release. |
+
+## The changelog and the notes
+
+- `release_pr.rb` writes all of `CHANGELOG.md` again at each run, from the release tags (`git cliff --output`). A commit that came late goes into the section of its release.
+- The body of the release pull request has the notes of the next version (`git cliff <last tag>..HEAD --unreleased`).
+- `publish_release.rb` writes the notes after the tag, with the range `<previous release tag>..<version>`, also in a new run of an older release. If git-cliff gives no section, the notes use `CHANGELOG.md` of the release commit (`git show <commit>:CHANGELOG.md`).
+- The first release has no previous release tag. With the input `first-release-after-sha`, the scripts give the range `<sha>..<end>` to git-cliff, and the template adds one line for the older history. With no input, git-cliff reads all the history.
+- `Cliff.release_range` gives the range of one release to the 2 scripts. Do not use `--latest` with a range: git-cliff then ignores the range (test of 2026-11-28).
+- GitHub refuses a pull request body of more than 65536 characters, and a release body of more than 125000 characters. The scripts compare the bytes, and give a link to `CHANGELOG.md` in place of the notes.
+
+## The tests
+
+- The unit tests (`test/*_test.rb`) give a `FakeRunner` in place of the commands: no test runs git, gh or docker, except the next ones.
+- `test/cliff_render_test.rb` runs the real git-cliff on a temporary git repository. Without git-cliff, it is skipped, except in GitHub Actions.
+- `test/check_image_starts_test.rb` starts a local TCP server for the HTTP errors of the start test.
+- The job `integration` of [`test.yml`](../.github/workflows/test.yml) calls `release-docker.yml` with the image of [`test/fixtures/docker`](test/fixtures/docker), with PostgreSQL and with SQLite, in the mode `check-only`.
+
+The [README at the root](../README.md#development) gives the commands of the local checks.

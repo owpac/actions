@@ -46,7 +46,7 @@ class DeleteCandidatesTest < Minitest::Test
   end
 
   def deleted_paths
-    @runner.calls.select { |command| command.first(4) == [ "gh", "api", "-X", "DELETE" ] }.map(&:last)
+    @runner.calls_with([ "gh", "api", "-X", "DELETE" ]).map(&:last)
   end
 
   def version_paths(*versions)

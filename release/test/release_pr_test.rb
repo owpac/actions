@@ -3,15 +3,9 @@ require_relative "test_helper"
 require_relative "../scripts/release_pr"
 
 class ReleasePrTest < Minitest::Test
+  include CaptureOutput
+
   NOVEMBER = Time.utc(2026, 11, 22, 12, 0)
-
-  def test_last_release_sorts_the_numbers
-    assert_equal "2026.11.10", ReleasePr.last_release([ "2026.11.9", "2026.11.10", "v1.0.0", "2026.10.30" ])
-  end
-
-  def test_no_last_release_with_no_version_tag
-    assert_nil ReleasePr.last_release([ "v1.0.0", "test" ])
-  end
 
   def test_next_version
     expected_versions = {
@@ -87,22 +81,103 @@ class ReleasePrTest < Minitest::Test
     refute ReleasePr.up_to_date?("2026.11.2", run: runner)
   end
 
-  def test_changelog_is_written_again_from_all_the_tags
+  # Runs write_changelog in a temporary folder. The fake git-cliff writes changelog. Returns the
+  # calls and the file that the function writes.
+  def write_changelog(version, range:, changelog:)
     Dir.mktmpdir do |directory|
       Dir.chdir(directory) do
         calls = []
-        # git-cliff writes the whole file: the section of 2026.11.2 gets a commit that came late.
         run = lambda do |command|
           calls << command
-          File.write("CHANGELOG.md", "# Changelog\n## [2026.11.2]\n- a\n- late commit\n## [2026.11.1]\n- b")
+          File.write("CHANGELOG.md", changelog)
           ""
         end
-
-        ReleasePr.write_changelog("2026.11.3", config: "/tmp/cliff.toml", run: run)
-
-        assert_equal [ [ "git", "cliff", "--config", "/tmp/cliff.toml", "--tag", "2026.11.3", "--output", "CHANGELOG.md" ] ], calls
-        assert_equal "# Changelog\n\n## [2026.11.2]\n- a\n- late commit\n\n## [2026.11.1]\n- b\n", File.read("CHANGELOG.md")
+        ReleasePr.write_changelog(version, config: "/tmp/cliff.toml", range: range, run: run)
+        [ calls, File.read("CHANGELOG.md") ]
       end
     end
+  end
+
+  # git-cliff writes the whole file: the section of 2026.11.2 gets a commit that came late.
+  def test_changelog_is_written_again_from_all_the_tags
+    calls, changelog = write_changelog("2026.11.3", range: [], changelog: "# Changelog\n## [2026.11.2]\n- a\n- late commit\n## [2026.11.1]\n- b")
+
+    assert_equal [ [ "git", "cliff", "--config", "/tmp/cliff.toml", "--tag", "2026.11.3", "--output", "CHANGELOG.md" ] ], calls
+    assert_equal "# Changelog\n\n## [2026.11.2]\n- a\n- late commit\n\n## [2026.11.1]\n- b\n", changelog
+  end
+
+  # With the input first-release-after-sha, all of CHANGELOG.md starts after this commit.
+  def test_changelog_with_a_range_gives_the_range_to_git_cliff
+    calls, _changelog = write_changelog("2026.11.1", range: [ "#{AFTER_SHA}..HEAD" ], changelog: "# Changelog")
+
+    assert_equal [ "git", "cliff", "--config", "/tmp/cliff.toml", "#{AFTER_SHA}..HEAD", "--tag", "2026.11.1", "--output", "CHANGELOG.md" ], calls.first
+  end
+
+  AFTER_SHA = "0123456789abcdef0123456789abcdef01234567"
+  IS_ANCESTOR = [ "git", "merge-base", "--is-ancestor", AFTER_SHA ]
+
+  def test_first_release_after_sha_must_be_before_the_first_release_tag
+    runner = FakeRunner.new
+    runner.respond([ "git", "rev-parse" ], "fedcba9876543210fedcba9876543210fedcba98")
+    ReleasePr.check_first_release_after_sha(AFTER_SHA, [ "2026.11.10", "2026.11.9", "v1.0.0" ], run: runner)
+
+    assert_equal [ IS_ANCESTOR + [ "2026.11.9" ], [ "git", "rev-parse", "2026.11.9^{commit}" ] ], runner.calls
+  end
+
+  def test_first_release_after_sha_with_no_tag_must_be_before_head
+    runner = FakeRunner.new
+    runner.respond([ "git", "rev-parse" ], "fedcba9876543210fedcba9876543210fedcba98")
+    ReleasePr.check_first_release_after_sha(AFTER_SHA, [], run: runner)
+
+    assert_equal IS_ANCESTOR + [ "HEAD" ], runner.calls.first
+  end
+
+  def test_first_release_after_sha_after_the_first_release_is_refused
+    runner = FakeRunner.new
+    runner.fail(IS_ANCESTOR, "")
+
+    error = assert_raises(ArgumentError) { ReleasePr.check_first_release_after_sha(AFTER_SHA, [ "2026.11.1" ], run: runner) }
+    assert_includes error.message, "is not before 2026.11.1"
+  end
+
+  # The range <commit of the tag>..HEAD has no commit of the first release: git-cliff drops it.
+  def test_first_release_after_sha_on_the_first_release_is_refused
+    runner = FakeRunner.new
+    runner.respond([ "git", "rev-parse" ], AFTER_SHA.upcase)
+
+    error = assert_raises(ArgumentError) { ReleasePr.check_first_release_after_sha(AFTER_SHA, [ "2026.11.1" ], run: runner) }
+    assert_includes error.message, "is not before 2026.11.1"
+  end
+
+  def test_body_gives_the_help_and_the_notes
+    body = ReleasePr.pull_request_body("2026.11.2", "### Features\n\n- add the menu", repository: "owpac/example")
+
+    assert body.start_with?("Merge this pull request to release 2026.11.2.")
+    assert body.end_with?("\n\n### Features\n\n- add the menu\n")
+  end
+
+  # Notes that make a body of size bytes: the help, 2 line breaks, the notes and 1 line break.
+  def notes_for_a_body_of(size)
+    help = format(ReleasePr::PULL_REQUEST_HELP, version: "2026.11.1")
+    "a" * (size - help.bytesize - "\n\n\n".bytesize)
+  end
+
+  def test_body_at_the_limit_keeps_the_notes
+    body = ReleasePr.pull_request_body("2026.11.1", notes_for_a_body_of(ReleasePr::PULL_REQUEST_BODY_LIMIT), repository: "owpac/example")
+
+    assert_equal ReleasePr::PULL_REQUEST_BODY_LIMIT, body.bytesize
+  end
+
+  # GitHub refuses the body of a pull request with more than 65536 characters.
+  def test_body_over_the_limit_gives_a_link_to_the_changelog
+    notes = notes_for_a_body_of(ReleasePr::PULL_REQUEST_BODY_LIMIT + 1)
+    body = nil
+    output = standard_output { body = ReleasePr.pull_request_body("2026.11.1", notes, repository: "owpac/example") }
+
+    assert body.start_with?("Merge this pull request to release 2026.11.1.")
+    assert body.end_with?("\n\nThe notes are too long for the pull request: read " \
+                          "[CHANGELOG.md](https://github.com/owpac/example/blob/release/CHANGELOG.md) of the branch release.\n")
+    refute_includes body, notes
+    assert_includes output, "the pull request gives a link to CHANGELOG.md"
   end
 end

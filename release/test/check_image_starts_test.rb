@@ -1,7 +1,10 @@
+require "socket"
 require_relative "test_helper"
 require_relative "../scripts/check_image_starts"
 
 class CheckImageStartsTest < Minitest::Test
+  include CaptureOutput
+
   # A clock that advances by 1 second at each read.
   def clock
     seconds = 0
@@ -88,6 +91,56 @@ class CheckImageStartsTest < Minitest::Test
     lines = CheckImageStarts.unique_lines([ "DATABASE_URL=postgres://a", "QUEUE_DATABASE_URL=postgres://b", "DATABASE_URL=postgres://c", "BASE_URL=x=y" ])
 
     assert_equal [ "DATABASE_URL=postgres://c", "QUEUE_DATABASE_URL=postgres://b", "BASE_URL=x=y" ], lines
+  end
+
+  # A local server that sends answer to the first client, then closes the connection. Returns the
+  # URL of GET /up on this server.
+  def server_url(answer)
+    server = TCPServer.new("127.0.0.1", 0)
+    @server_thread = Thread.new do
+      client = server.accept
+      client.gets
+      client.write(answer)
+      client.close
+      server.close
+    end
+    URI("http://127.0.0.1:#{server.addr[1]}/up")
+  end
+
+  def teardown
+    @server_thread&.join(5)
+  end
+
+  def test_answer_200_passes_the_health_check
+    assert CheckImageStarts.health_check_passes?(server_url("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nup"))
+  end
+
+  # Net::HTTPBadResponse: the check fails, and the loop sends the request again.
+  def test_answer_that_is_not_http_fails_the_health_check
+    refute CheckImageStarts.health_check_passes?(server_url("not an HTTP answer\r\n\r\n"))
+  end
+
+  def test_closed_connection_fails_the_health_check
+    refute CheckImageStarts.health_check_passes?(server_url(""))
+  end
+
+  def test_error_of_docker_rm_gives_a_warning
+    runner = FakeRunner.new
+    runner.fail([ "docker", "rm" ], "Error response from daemon: removal of container is already in progress\n")
+
+    output = standard_output { CheckImageStarts.remove_container(run: runner) }
+
+    assert_equal [ "docker", "rm", "--force", "release-start-test" ], runner.calls.last
+    assert_includes output, "::warning::The job did not remove the container release-start-test: Error response from daemon"
+  end
+
+  def test_missing_container_is_not_removed
+    runner = FakeRunner.new
+    runner.fail([ "docker", "inspect" ], "No such object")
+
+    CheckImageStarts.remove_container(run: runner)
+
+    assert_equal [ [ "docker", "inspect", "release-start-test" ] ], runner.calls
   end
 
   def test_random_value_is_new_and_long

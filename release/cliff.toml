@@ -5,8 +5,10 @@
 # notes of each GitHub release with it, from the commits between the previous release tag and the
 # tag of the release.
 #
-# The first release (a release with no previous release tag) gets one line in place of its
-# commits: these commits are the history of the development before the releases.
+# The first release lists all its commits, as each other release. The placeholder
+# FIRST_RELEASE_AFTER_SHA, between 2 characters @, gets the input first-release-after-sha (a full
+# commit SHA, or an empty text). With a SHA, the scripts give git-cliff the range <SHA>..<end>: the
+# first release lists only the commits after this commit, and one line for the older git history.
 # https://git-cliff.org/docs/configuration
 
 [changelog]
@@ -15,17 +17,21 @@ header = """
 
 The changes of each release of @PROJECT_NAME@. The workflow release-pr writes this file.
 """
-# The HTML comment in each group name gives the order of the groups: striptags removes it.
+# The title of a release is "v" and the version, with no date: the version gives the year and the
+# month, and GitHub gives the date of each release. The tags have no "v". The HTML comment in each
+# group name gives the order of the groups: striptags removes it.
 # A breaking change ("feat(docker)!:" or a "BREAKING CHANGE:" footer) starts with **Breaking:**.
 body = """
 {% if version %}\
-## [{{ version }}](https://github.com/@REPOSITORY@/releases/tag/{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+## [v{{ version }}](https://github.com/@REPOSITORY@/releases/tag/{{ version }})
 {% else %}\
 ## Unreleased
 {% endif %}\
-{% if not previous or not previous.version %}
-The first release. The git history of `main` gives the changes before this release.
-{% else %}\
+{% if "@FIRST_RELEASE_AFTER_SHA@" and (not previous or not previous.version) %}
+The git history of `main` up to the commit \
+[`{{ "@FIRST_RELEASE_AFTER_SHA@" | truncate(length=7, end="") }}`](https://github.com/@REPOSITORY@/commit/@FIRST_RELEASE_AFTER_SHA@) \
+gives the older changes.
+{% endif %}\
 {% for group, commits in commits | group_by(attribute="group") %}
 ### {{ group | striptags | trim }}
 
@@ -34,8 +40,7 @@ The first release. The git history of `main` gives the changes before this relea
 {% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
 {{ commit.message | split(pat="\n") | first | trim }}
 {% endfor %}\
-{% endfor %}\
-{% endif %}
+{% endfor %}
 """
 trim = true
 # "(#7)" at the end of a squash commit becomes a link to the pull request.

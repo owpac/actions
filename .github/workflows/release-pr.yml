@@ -30,6 +30,13 @@ on:
         description: The runner of the job (Ubuntu 24.04 with Ruby 3.2).
         type: string
         default: ubuntu-24.04
+      first-release-after-sha:
+        description: >-
+          A full commit SHA. The first release in CHANGELOG.md lists only the commits after this commit, and one line for
+          the older git history. Give the same value to release-docker.yml. Keep the input after the first release: each
+          run writes all of CHANGELOG.md again.
+        type: string
+        default: ""
     secrets:
       RELEASE_APP_PRIVATE_KEY:
         description: A private key of the GitHub App of the releases.
@@ -88,4 +95,5 @@ jobs:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
           REPOSITORY: ${{ github.repository }}
           PROJECT_NAME: ${{ inputs.name }}
+          FIRST_RELEASE_AFTER_SHA: ${{ inputs.first-release-after-sha }}
         run: ruby .owpac-actions/release/scripts/release_pr.rb

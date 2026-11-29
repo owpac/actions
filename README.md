@@ -15,14 +15,16 @@ The workflows give these releases:
 | [`release-merge.yml`](.github/workflows/release-merge.yml) | Merges the release pull request, if all its checks pass. |
 | [`release-docker.yml`](.github/workflows/release-docker.yml) | Builds, starts and releases the Docker image of a Rails project, with PostgreSQL or SQLite. |
 
-The Ruby scripts of [`release/scripts`](release/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the GitHub runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow.
+The Ruby scripts of [`release/scripts`](release/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the GitHub runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow. [`release/README.md`](release/README.md) tells how the jobs and the scripts work.
 
 ## How a release works
 
 1. After each push to `main`, and each day, `release-pr.yml` writes the next version in `VERSION`, and all of `CHANGELOG.md` again from the release tags. It pushes the branch `release` and opens or updates its pull request.
 2. In this pull request, `release-docker.yml` builds the image, starts it, and pushes it as a candidate: `ghcr.io/<owner>/<repository>-candidate:tree-<hash of the files>`.
 3. Each day, `release-merge.yml` merges the release pull request if all its checks pass and if it is on the head of `main`. You can also merge the pull request yourself.
-4. The merge starts `release-docker.yml` on `main`. The workflow copies the candidate to `<version>` and `latest`, with the same digest and no new build. Then it tags the commit, publishes the GitHub release, and deletes the candidates that it does not need.
+4. The merge starts `release-docker.yml` on `main`. The workflow copies the candidate to `<version>`, with the same digest and no new build. Then it tags the commit and publishes the GitHub release. After the release, it gives `latest` to the same image, and deletes the candidates that it does not need.
+
+If a release does not complete, see [Recover a failed release](#recover-a-failed-release).
 
 The header of [`release-docker.yml`](.github/workflows/release-docker.yml) gives the details: the first build of a package, the lock of the candidates and the cleanup.
 
@@ -158,6 +160,7 @@ Do not add a block `concurrency` to the workflows of the project. The reusable w
 | `release-app-client-id` | required | The client ID of the GitHub App. |
 | `name` | the name of the repository | The name of the project in `CHANGELOG.md`. |
 | `runner-x64` | `ubuntu-24.04` | The runner of the job. |
+| `first-release-after-sha` | empty | A full commit SHA: the first release lists only the commits after it. See [The first release](#the-first-release). |
 | secret `RELEASE_APP_PRIVATE_KEY` | required | A private key of the GitHub App. |
 
 ### release-merge.yml
@@ -180,6 +183,7 @@ Do not add a block `concurrency` to the workflows of the project. The reusable w
 | `runner-x64` | `ubuntu-24.04` | The runner of the jobs that run the scripts, and of the build of `linux/amd64`. |
 | `runner-arm64` | `ubuntu-24.04-arm` | The runner of the build of `linux/arm64`. |
 | `check-only` | `false` | Builds and starts the image with no push and no release. For the tests of owpac/actions. |
+| `first-release-after-sha` | empty | A full commit SHA: the notes of the first release list only the commits after it. See [The first release](#the-first-release). |
 
 `release-docker.yml` has no secret: it uses `GITHUB_TOKEN`.
 
@@ -222,6 +226,68 @@ The test sends `GET /up` over HTTP, and accepts only the status 200. If the proj
 - The value `<random>` in `container-environment` gives a new random value, for example for `SECRET_KEY_BASE`.
 - A line of `container-environment` replaces a database variable with the same name.
 
+## The first release
+
+The first release lists all its commits in `CHANGELOG.md` and in its notes, as each other release.
+
+A project can have a long history before its first release. In this case, give the input `first-release-after-sha` to `release-pr.yml` and to `release-docker.yml`. The value is a full commit SHA before the first release. The first release then lists only the commits after this commit, and one line with a link to this commit for the older history.
+
+- Give the same value to the 2 workflows.
+- Keep the input after the first release: `release-pr.yml` writes all of `CHANGELOG.md` again at each run.
+- The input changes only the section of the first release.
+
+GitHub refuses the body of a pull request with more than 65536 characters, and the body of a release with more than 125000 characters. If the notes are too long, the body of the pull request or of the release gives a link to `CHANGELOG.md`.
+
+## Recover a failed release
+
+A release can stop before its end, for example if the start test of a build fails. Then `VERSION` on `main` has a version with no complete release. `release-pr.yml` opens no new pull request, and its log tells that the release has no tag yet. Find the state of the release, then do the procedure of this state.
+
+The jobs of a release can run again with no risk:
+
+- `promote` keeps an image `<version>` that has the files of the release: its digest does not change.
+- `publish` keeps a tag or a release that exists.
+- `latest` moves `latest` only after a correct `publish`. If a newer release tag exists, `latest` does not change.
+
+### The version has no tag
+
+The job `promote`, `build`, `merge` or `publish` failed before the tag.
+
+1. Read the log of the failed job.
+2. If the cause is temporary (the network, the registry or GitHub), run the failed jobs again ("Re-run failed jobs").
+3. If the cause is in the workflow of the project or in owpac/actions, see [Correct a release that fails the start test](#correct-a-release-that-fails-the-start-test).
+4. If the cause is in the files of the release commit, abandon the version (see below).
+
+To abandon the version:
+
+1. Open a pull request that writes the version of the last release tag in `VERSION`. Before the first release, write `0.0.0`.
+2. Merge this pull request. Its push releases nothing: the version of `VERSION` already has its tag.
+3. Merge the correction to `main`. `release-pr.yml` opens a new release pull request, with the same version number.
+4. Merge the new release pull request. The job `promote` replaces the image `<version>` of the abandoned release, and gives a warning.
+
+### The tag exists, with no GitHub release
+
+The job `publish` pushed the tag, then the creation of the GitHub release failed. Do not delete the tag: complete the release.
+
+1. Read the log of the job `publish`.
+2. Run the failed jobs again, or push a correction to `main`. The run keeps the tag and the image, then publishes the release.
+
+### The GitHub release exists, and the job latest failed
+
+`latest` still points to the previous release. A new push to `main` releases nothing, because the GitHub release exists.
+
+1. Run the job `latest` again ("Re-run failed jobs").
+
+## Correct a release that fails the start test
+
+A release runs the start test only if the jobs `build` and `merge` make the image. These jobs make the image for the first release of the package, if no candidate has the files of the release, or after an error of the copy.
+
+A run of a push to `main` uses the workflow and the inputs of the pushed commit. But it builds the files of the release commit: the commit that wrote `VERSION`. A new run of the failed jobs keeps the workflow of its run: it does not get a correction.
+
+1. Read the log of the job `build`.
+2. If the cause is in the workflow of the project (for example, a variable of `container-environment`), merge the correction to `main`. Its push starts the release of the release commit again, with the corrected workflow.
+3. If the cause is in owpac/actions, update the pin of the project to a release with the correction. Merge this change to `main`. Its push uses the scripts of the new pin.
+4. If the cause is in the files of the image (the code or the `Dockerfile`), the release commit cannot pass the test. Abandon the version: see [The version has no tag](#the-version-has-no-tag).
+
 ## The compatibility of the inputs
 
 The projects pin a commit of owpac/actions. Thus a project gets a change only when it updates its pin. Obey these rules for each change of an input:
@@ -237,8 +303,11 @@ The changelog shows the breaking changes with **Breaking:**. Before a project up
 Run the checks of the CI locally:
 
 ```sh
-# The tests, with the Ruby of the runners (3.2).
+# The tests, with the Ruby of the runners (3.2). The image has no git-cliff: the test of the
+# template release/cliff.toml is skipped.
 docker run --rm -v "$PWD:/w:ro" -w /w/release ruby:3.2 ruby -Iscripts -Itest -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
+# The test of the template, with the git-cliff of mise.toml.
+(cd release && mise exec -- ruby -Iscripts -Itest test/cliff_render_test.rb)
 # The lint of the scripts, with the Ruby of mise.toml.
 bundle exec rubocop
 # The lint of the workflows, with the image of test.yml.

@@ -1,9 +1,9 @@
 # Start the image, and check that it answers GET /up.
 #
-# The jobs build run this check on the image of each platform, before they push it: an image that
-# does not start never gets a tag. The container starts as in a real installation: a bridge
-# network and the port 3000. The services of the job are on the runner: the container finds them
-# at host.docker.internal.
+# The jobs build run this check on the image of each platform, before they give it a tag: an image
+# that does not start never gets a tag. The container starts as in a real installation: a bridge
+# network and the port 3000. With START_DATABASE_URL, the database is a service of the job on the
+# runner: the container finds it at host.docker.internal.
 #
 # The script checks the image 2 times. GET /up of Rails reads no database and does not check
 # Solid Queue: an image can answer, then stop. For example, Solid Queue in Puma stops Puma if its
@@ -102,14 +102,16 @@ module CheckImageStarts
     end
   end
 
-  # True if GET /up gives 200. The short timeouts keep the time limit of the start correct: a
-  # container that accepts the connection but does not answer stops the call after 5 s.
-  def health_check_passes?
-    response = Net::HTTP.start(HEALTH_URL.host, HEALTH_URL.port, open_timeout: REQUEST_TIMEOUT_SECONDS, read_timeout: REQUEST_TIMEOUT_SECONDS) do |http|
-      http.get(HEALTH_URL.path)
+  # True if GET /up at url gives 200. The short timeouts keep the time limit of the start correct: a
+  # container that accepts the connection but does not answer stops the call after 5 s. An answer
+  # that is not correct HTTP (Net::HTTPBadResponse, Net::ProtocolError) is not a pass: the loop
+  # sends the request again.
+  def health_check_passes?(url = HEALTH_URL)
+    response = Net::HTTP.start(url.host, url.port, open_timeout: REQUEST_TIMEOUT_SECONDS, read_timeout: REQUEST_TIMEOUT_SECONDS) do |http|
+      http.get(url.path)
     end
     response.is_a?(Net::HTTPOK)
-  rescue SystemCallError, IOError, Net::ReadTimeout, Net::OpenTimeout
+  rescue SystemCallError, IOError, Net::ReadTimeout, Net::OpenTimeout, Net::HTTPBadResponse, Net::ProtocolError
     false
   end
 
@@ -150,7 +152,7 @@ module CheckImageStarts
     reason = failure_reason(result, timeout_seconds: timeout_seconds, stable_seconds: stable_seconds)
     Actions.error("#{image}: #{reason} (#{HEALTH_URL}). The logs of the container are above.")
   ensure
-    Actions.run([ "docker", "rm", "--force", CONTAINER_NAME ]) if container_exists?
+    remove_container(run: Actions.runner)
   end
 
   def finish_with_success(image, stable_seconds)
@@ -163,8 +165,16 @@ module CheckImageStarts
     Actions.log(output)
   end
 
-  def container_exists?
-    Actions.run([ "docker", "inspect", CONTAINER_NAME ])
+  # Removes the container, if it exists. An error of docker rm gives a warning: it must not replace
+  # the result of the check.
+  def remove_container(run:)
+    run.call([ "docker", "rm", "--force", CONTAINER_NAME ]) if container_exists?(run: run)
+  rescue Actions::CommandError => error
+    Actions.warning("The job did not remove the container #{CONTAINER_NAME}: #{error.stderr.strip}")
+  end
+
+  def container_exists?(run:)
+    run.call([ "docker", "inspect", CONTAINER_NAME ])
     true
   rescue Actions::CommandError
     false

@@ -20,18 +20,26 @@
 # hash: git rev-parse <tag>^{tree} gives the same value for the files of the release.
 #
 # A push to main releases the version of VERSION if this version has no tag:
-#   1. The job promote copies the candidate of the same files to IMAGE:<version> and :latest,
-#      with the same digest and no build. If a build of the release pull request runs or waits,
-#      the job waits for its end first. If the copy is not possible (the first release of the
-#      package, no candidate, an error), the jobs build and merge make the image.
+#   1. The job promote copies the candidate of the same files to IMAGE:<version>, with the same
+#      digest and no build. If a build of the release pull request runs or waits, the job waits for
+#      its end first. If the copy is not possible (the first release of the package, no candidate,
+#      an error), the jobs build and merge make the image. If IMAGE:<version> already has the image
+#      of these files (an earlier run that failed later), the job keeps it: no copy and no build.
 #   2. The job publish tags this commit of main and publishes the release. git-cliff writes the
 #      notes after the tag, from the commits between the previous release tag and this tag.
-#   3. The job cleanup deletes the candidate of the release and each older version. It keeps the
+#   3. The job latest gives IMAGE:latest the digest of IMAGE:<version>. Thus latest never points to
+#      a version with no tag and no release.
+#   4. The job cleanup deletes the candidate of the release and each older version. It keeps the
 #      newer candidates of the next release pull request and their platform images. If no version
 #      stays, it deletes the package of the candidates. It never runs during the build of a
 #      candidate.
 # A push to main with a released version releases nothing. The packages of a private
 # repository stay private.
+#
+# A run of a push uses this workflow and the inputs of the pushed commit, but it builds the files
+# of the release commit (the commit that wrote VERSION). Thus a push to main can correct an input
+# or the commit of owpac/actions for a release that failed. A new run of the failed jobs keeps the
+# workflow of its run. The README of owpac/actions gives the procedures to recover a release.
 #
 # The job that calls this workflow gives the permissions contents: write and packages: write.
 name: release-docker
@@ -73,6 +81,12 @@ on:
         description: Build and start the image with no push and no release, also in the release pull request. For the tests of owpac/actions.
         type: boolean
         default: false
+      first-release-after-sha:
+        description: >-
+          A full commit SHA. The notes of the first release list only the commits after this commit, and one line for
+          the older git history. Give the same value to release-pr.yml. The value changes only the first release.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -179,30 +193,33 @@ jobs:
       contents: read
       packages: write
     outputs:
-      copied: ${{ steps.copy.outputs.copied }}
+      ready: ${{ steps.copy.outputs.ready }}
     steps:
       - *load-scripts
       - *check-scripts
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - &login-ghcr
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Copy the candidate of the release pull request
+      - name: Copy the candidate of the release pull request to the version
         id: copy
         env:
           VERSION: ${{ needs.version.outputs.version }}
           TREE: ${{ needs.version.outputs.tree }}
         run: ruby .owpac-actions/release/scripts/promote_candidate.rb
 
+  # In a release, the build runs only after a correct job promote with no output ready. If promote
+  # fails, no job changes IMAGE:<version>.
   build:
     needs: [version, promote]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' && (
         needs.version.outputs.mode == 'check' ||
         needs.version.outputs.mode == 'candidate' ||
-        (needs.version.outputs.mode == 'release' && needs.promote.outputs.copied != 'true')) }}
+        (needs.version.outputs.mode == 'release' && needs.promote.result == 'success' && needs.promote.outputs.ready != 'true')) }}
     strategy:
       matrix:
         include:
@@ -333,11 +350,7 @@ jobs:
           pattern: digests-*
           merge-multiple: true
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+      - *login-ghcr
       - name: Join the images of the 2 platforms
         env:
           MODE: ${{ needs.version.outputs.mode }}
@@ -350,13 +363,14 @@ jobs:
     needs: [version, promote, merge]
     if: >-
       ${{ !cancelled() && needs.version.outputs.mode == 'release' && (
-        needs.promote.outputs.copied == 'true' || needs.merge.result == 'success') }}
+        needs.promote.outputs.ready == 'true' || needs.merge.result == 'success') }}
     runs-on: ${{ inputs.runner-x64 }}
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      # fetch-depth 0 also fetches the tags. git push uses the credentials of the checkout.
+      # fetch-depth 0 also fetches the tags. git push uses the credentials of the checkout. The
+      # script reads CHANGELOG.md of the release commit, not of this checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -375,7 +389,32 @@ jobs:
           GH_REPO: ${{ github.repository }}
           REPOSITORY: ${{ github.repository }}
           PROJECT_NAME: ${{ inputs.name }}
+          FIRST_RELEASE_AFTER_SHA: ${{ inputs.first-release-after-sha }}
         run: ruby .owpac-actions/release/scripts/publish_release.rb
+
+  # A separate job: the job publish has a token that can push, and no third-party action runs after
+  # its checkout. If this job fails, the release exists: a new push releases nothing. Run the job
+  # latest again.
+  latest:
+    needs: [version, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    # The script reads the release tags with the API of GitHub: the job needs no checkout of the
+    # project.
+    steps:
+      - *load-scripts
+      - *check-scripts
+      - *login-ghcr
+      - name: Give latest to the published version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: ruby .owpac-actions/release/scripts/tag_latest.rb
 
   cleanup:
     needs: publish
@@ -402,11 +441,7 @@ jobs:
       - *check-scripts
       # The script reads the index of each candidate: it keeps the platform images of the newer
       # candidates.
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+      - *login-ghcr
       - name: Delete the candidates of the published versions
         env:
           GH_TOKEN: ${{ github.token }}
