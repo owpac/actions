@@ -13,7 +13,7 @@
 #     event, a job on a runner of GitHub. During the block, GitHub refuses it: the job costs
 #     nothing, and continue-on-error keeps the run in success (no e-mail).
 #   - return: if GitHub started the probe, the job deletes the variables. The next runs of the
-#     project go back to the runners of GitHub. The probe costs 1 minute of GitHub, one time.
+#     project go back to the runners of GitHub. Each probe that GitHub starts costs 1 minute.
 #   - hide-probe and delete-run: GitHub shows a refused probe as a failed check on the commit of
 #     main. A run cannot delete itself: hide-probe sends the event repository_dispatch
 #     runner-switch-delete-run, and the job delete-run of a new run deletes the run after its end.
@@ -196,7 +196,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          gh api --method POST "repos/$REPOSITORY/dispatches" -f event_type=runner-switch-delete-run -F "client_payload[run_id]=$RUN_ID"
+          gh api --method POST "repos/$REPOSITORY/dispatches" -f event_type=runner-switch-delete-run -f "client_payload[run_id]=$RUN_ID"
           echo "GitHub refused the probe: a new run will delete the run $RUN_ID."
 
   delete-run:

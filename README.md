@@ -293,13 +293,13 @@ A run of a push to `main` uses the workflow and the inputs of the pushed commit.
 
 ## Switch the runners when GitHub refuses the jobs
 
-GitHub refuses the jobs of the private repositories when the billing of the account blocks them, for example when the account reaches its spending limit. GitHub does not start these jobs: they fail with the annotation "The job was not started because recent account payments have failed or your spending limit needs to be increased". GitHub does not block the public repositories, and it does not block the runners of other providers.
+GitHub refuses the jobs of the private repositories when the billing of the account blocks them, for example when the account reaches its spending limit. GitHub does not start these jobs: they fail with the annotation "The job was not started because recent account payments have failed or your spending limit needs to be increased". GitHub does not block the public repositories. During a block, GitHub started the jobs on the runners of Ubicloud (test of 2026-11-29).
 
 [`runner-switch.yml`](.github/workflows/runner-switch.yml) moves the Linux jobs of a project to the runners of Ubicloud during the block, then back to the runners of GitHub:
 
 1. GitHub refuses the Linux jobs of a run, and the run fails. `runner-switch.yml` writes the repository variables `RUNNER_X64` and `RUNNER_ARM64`, then runs the failed jobs again. The new attempt runs on Ubicloud.
 2. While the variables exist, each other run of the project, and each day, starts a probe: a job on a runner of GitHub. During the block, GitHub refuses the probe. The probe costs nothing, and the run stays in success.
-3. When GitHub starts the probe, `runner-switch.yml` deletes the 2 variables. The next runs go back to the runners of GitHub. The probe costs 1 minute of GitHub, one time.
+3. When GitHub starts the probe, `runner-switch.yml` deletes the 2 variables. The next runs go back to the runners of GitHub. Each probe that GitHub starts costs 1 minute of GitHub. Runs that end at the same time can start more than one probe.
 
 GitHub shows a refused probe as a failed check on the last commit of `main`. A new run of `runner-switch.yml` deletes the run of the probe after its end, in approximately 1 min. The failed check then goes from the commit.
 
