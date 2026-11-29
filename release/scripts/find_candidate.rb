@@ -15,7 +15,7 @@ require_relative "actions"
 module FindCandidate
   RELEASE_BRANCH = "release"
   PREFIX = "release-files"
-  RECOVERY_HELP = "https://github.com/owpac/actions#recover-a-failed-release"
+  RECOVERY_HELP = "https://github.com/owpac/actions#a-release-of-files-with-no-candidate"
 
   # An artifact of the release pull request: its id, the run that uploaded it, and its date.
   Candidate = Data.define(:id, :run_id, :created_at)
