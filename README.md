@@ -297,7 +297,7 @@ The same files give the filter of the other pull requests. Another pull request 
 Give `manual-test: true` to `release-pr.yml` and to `release-files.yml`:
 
 1. `release-pr.yml` opens the release pull request as a draft.
-2. Before each new build, `release-files.yml` converts the pull request to a draft again.
+2. Before each new build, the job `draft` of `release-files.yml` converts the pull request to a draft again. GitHub accepts this conversion from `GITHUB_TOKEN` only with `contents: write`.
 3. The summary of the job `candidate` gives the files, their SHA-256, and the command to download them: `gh run download <run> -R <repository> -n <candidate>`.
 4. Test the files, then mark the pull request as ready for review. `release-merge.yml` merges it at its next run.
 

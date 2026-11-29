@@ -16,7 +16,7 @@
 #
 # The release pull request builds the files only if no candidate of its key exists. The candidate
 # is the artifact release-files-<version>-<key>, with the files and their SHA-256. Thus a change of
-# the documentation keeps the candidate. With manual-test, the job version converts the pull request
+# the documentation keeps the candidate. With manual-test, the job draft converts the pull request
 # to a draft before each new build: a person tests the files, then marks the pull request as ready
 # for review. release-merge.yml merges only a pull request that is not a draft.
 #
@@ -130,12 +130,11 @@ jobs:
   version:
     runs-on: ${{ inputs.runner-x64 }}
     timeout-minutes: 5
-    # actions: read finds the candidates. pull-requests: write converts the release pull request to
-    # a draft.
+    # actions: read finds the candidates. pull-requests: read gives the head of the pull request.
     permissions:
       contents: read
       actions: read
-      pull-requests: write
+      pull-requests: read
     outputs:
       mode: ${{ steps.find.outputs.mode }}
       version: ${{ steps.find.outputs.version }}
@@ -205,14 +204,41 @@ jobs:
           BUILD_ACTION: ${{ inputs.build-action }}
           PATHS: ${{ inputs.build-paths }}
           RUNNER_X64: ${{ inputs.runner-x64 }}
-          MANUAL_TEST: ${{ inputs.manual-test }}
         run: ruby .owpac-actions/release/scripts/plan_build.rb
+
+  # With manual-test, a new build converts the release pull request to a draft: the files of the
+  # new build need a new test. GitHub refuses this conversion to GITHUB_TOKEN with contents: read,
+  # also with pull-requests: write (test of 2026-11-30). Thus a separate job, with no checkout,
+  # has contents: write.
+  draft:
+    needs: version
+    if: inputs.manual-test && needs.version.outputs.mode == 'candidate' && needs.version.outputs.build == 'true'
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Convert the release pull request to a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$(gh pr view "$NUMBER" --json isDraft --jq .isDraft)" = true ]; then
+            echo "The pull request #$NUMBER is already a draft."
+          else
+            gh pr ready --undo "$NUMBER"
+            echo "Converted the pull request #$NUMBER to a draft: test the files of the new build, then mark it as ready for review."
+          fi
 
   # Each build runs the build action of the project on its runner, with no script of owpac/actions:
   # the runner can be Linux or macOS. The token of the job can only read.
   build:
-    needs: version
-    if: needs.version.outputs.build == 'true'
+    needs: [version, draft]
+    if: >-
+      ${{ !cancelled() && needs.version.outputs.build == 'true' &&
+        (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
     strategy:
       matrix: ${{ fromJSON(needs.version.outputs.builds) }}
     name: build ${{ matrix.name }}

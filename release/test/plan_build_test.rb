@@ -130,18 +130,4 @@ class PlanBuildTest < Minitest::Test
     refute build_candidate?
     assert_empty @runner.calls_with(ARTIFACTS)
   end
-
-  def test_draft_converts_a_pull_request_that_is_ready
-    @runner.respond([ "gh", "pr", "view", "7" ], "false")
-    standard_output { PlanBuild.convert_to_draft("7", run: @runner) }
-
-    assert_equal [ [ "gh", "pr", "ready", "--undo", "7" ] ], @runner.calls_with([ "gh", "pr", "ready" ])
-  end
-
-  def test_draft_keeps_a_draft
-    @runner.respond([ "gh", "pr", "view", "7" ], "true")
-    standard_output { PlanBuild.convert_to_draft("7", run: @runner) }
-
-    assert_empty @runner.calls_with([ "gh", "pr", "ready" ])
-  end
 end

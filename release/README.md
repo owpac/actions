@@ -16,7 +16,7 @@ The scripts serve 2 release workflows: `release-docker.yml` (an image) and `rele
 | [`scripts/version_files.rb`](scripts/version_files.rb) | `release-pr` | Writes the version in the files of the input `version-files`. Each file must have exactly one match. |
 | [`scripts/merge_release_pr.rb`](scripts/merge_release_pr.rb) | `release-merge` | Merges the release pull request if it is CLEAN, not a draft, and on the head of `main`. |
 | [`scripts/find_version.rb`](scripts/find_version.rb) | `version` | Finds the mode of the run, the version, the release commit and its tree. `KIND=files` gives the files of the build of `release-files.yml`. |
-| [`scripts/plan_build.rb`](scripts/plan_build.rb) | `version` (files) | Gives the key of the files of the build, the name of the candidate and the matrix of the builds, then decides the build. With `manual-test`, it converts the release pull request to a draft before a new build. |
+| [`scripts/plan_build.rb`](scripts/plan_build.rb) | `version` (files) | Gives the key of the files of the build, the name of the candidate and the matrix of the builds, then decides the build. |
 | [`scripts/find_candidate.rb`](scripts/find_candidate.rb) | `version`, `release` (files) | Finds the candidate of a key: an artifact of a run of the branch `release` of the repository. |
 | [`scripts/check_files.rb`](scripts/check_files.rb) | `candidate`, `release` (files) | Joins the files of the builds, writes the manifest and the checksums file, then checks the candidate before the release. |
 | [`scripts/check_image_starts.rb`](scripts/check_image_starts.rb) | `build` | Starts the image and sends `GET /up` 2 times, 15 s apart. |
@@ -130,7 +130,7 @@ flowchart TD
   pr["release-pr: VERSION, the version files, CHANGELOG.md, branch release"] --> version["version: mode candidate, key of the files of the build"]
   version --> head{"Newer commit on the pull request, or a candidate of the key?"}
   head -- yes --> keep["No build: the pull request keeps its candidate and its state"]
-  head -- no --> draft["manual-test: convert the pull request to a draft"]
+  head -- no --> draft["draft (manual-test): convert the pull request to a draft"]
   draft --> build["build: the build action of the project, on each runner"]
   build --> join["candidate: join and check the files, upload release-files-VERSION-KEY"]
   join --> merge{"release-merge: CLEAN, not a draft, on the head of main?"}
@@ -149,7 +149,7 @@ flowchart TD
 | Mode | Jobs |
 |------|------|
 | `release` | `release`: find the candidate, publish the files, delete the candidates |
-| `candidate` | `build` and `candidate` (upload), only if no candidate of the key exists |
+| `candidate` | `draft` (with `manual-test`), `build` and `candidate` (upload), only if no candidate of the key exists |
 | `check` | `build` and `candidate` (no upload) |
 | `none` | none |
 

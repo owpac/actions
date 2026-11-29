@@ -15,8 +15,8 @@
 # MODE (the output of find_version.rb) decides the build:
 #   check       build, with no upload
 #   candidate   build, if the head of the pull request is still HEAD_SHA and if no candidate of the
-#               key exists. With MANUAL_TEST=true, the script converts the pull request to a draft
-#               before the build.
+#               key exists. With manual-test, the job draft of release-files.yml then converts the
+#               pull request to a draft.
 #   release     no build: the job release publishes the candidate
 #   none        no build
 #
@@ -109,17 +109,6 @@ module PlanBuild
     false
   end
 
-  # Converts the pull request to a draft, if it is not a draft.
-  def convert_to_draft(number, run:)
-    if run.call([ "gh", "pr", "view", number, "--json", "isDraft", "--jq", ".isDraft" ]) == "true"
-      Actions.log("The pull request ##{number} is already a draft.")
-      return
-    end
-
-    run.call([ "gh", "pr", "ready", "--undo", number ])
-    Actions.log("Converted the pull request ##{number} to a draft: test the files of the new build, then mark it as ready for review.")
-  end
-
   def main
     run = Actions.runner
     mode = Actions.read_environment("MODE")
@@ -141,7 +130,6 @@ module PlanBuild
       build_candidate?(artifact, repository: repository, number: number, head_sha: Actions.read_environment("HEAD_SHA"), run: run)
     else false
     end
-    convert_to_draft(Actions.read_environment("PULL_REQUEST_NUMBER"), run: run) if build && mode == "candidate" && ENV["MANUAL_TEST"] == "true"
 
     Actions.log("Key: #{build_key}, candidate: #{artifact}, builds: #{builds.map(&:name).join(", ")}, build: #{build}.")
     Actions.write_outputs("key" => build_key, "artifact" => artifact, "builds" => matrix(builds), "build" => build)
