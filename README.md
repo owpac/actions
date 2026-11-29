@@ -8,12 +8,14 @@ The workflows give these releases:
 - Before the first release, `VERSION` contains `0.0.0`.
 - git-cliff writes `CHANGELOG.md` and the notes of each GitHub release from the commit messages (Conventional Commits).
 - A Rails project gets a Docker image for `linux/amd64` and `linux/arm64` in GHCR, `ghcr.io/<owner>/<repository>:<version>` and `:latest`.
+- A project with files, for example a firmware or binaries, gets a GitHub release with these files.
 
 | Workflow | Use |
 |----------|-----|
 | [`release-pr.yml`](.github/workflows/release-pr.yml) | Opens and updates the pull request `chore: release YYYY.M.N`. |
 | [`release-merge.yml`](.github/workflows/release-merge.yml) | Merges the release pull request, if all its checks pass. |
 | [`release-docker.yml`](.github/workflows/release-docker.yml) | Builds, starts and releases the Docker image of a Rails project, with PostgreSQL or SQLite. |
+| [`release-files.yml`](.github/workflows/release-files.yml) | Builds the files of a project with its own build action, then releases the same files. See [Release files](#release-files). |
 | [`runner-switch.yml`](.github/workflows/runner-switch.yml) | Moves the Linux jobs of a private project to Ubicloud when GitHub refuses them for the billing, then back to GitHub. See [Switch the runners when GitHub refuses the jobs](#switch-the-runners-when-github-refuses-the-jobs). |
 
 The Ruby scripts of [`release/scripts`](release/scripts) and [`runner/scripts`](runner/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow. [`release/README.md`](release/README.md) tells how the jobs and the scripts work.
@@ -24,6 +26,8 @@ The Ruby scripts of [`release/scripts`](release/scripts) and [`runner/scripts`](
 2. In this pull request, `release-docker.yml` builds the image, starts it, and pushes it as a candidate: `ghcr.io/<owner>/<repository>-candidate:tree-<hash of the files>`.
 3. Each day, `release-merge.yml` merges the release pull request if all its checks pass and if it is on the head of `main`. You can also merge the pull request yourself.
 4. The merge starts `release-docker.yml` on `main`. The workflow copies the candidate to `<version>`, with the same digest and no new build. Then it tags the commit and publishes the GitHub release. After the release, it gives `latest` to the same image, and deletes the candidates that it does not need.
+
+For a project with files, the steps 2 and 4 change: see [Release files](#release-files).
 
 If a release does not complete, see [Recover a failed release](#recover-a-failed-release).
 
@@ -152,6 +156,174 @@ Do not add a filter `paths` to `release.yml`: the workflow starts for each pull 
 
 Do not add a block `concurrency` to the workflows of the project. The reusable workflows have their own groups. If the workflow of the project has the same group, GitHub cancels the run (deadlock).
 
+## Release files
+
+`release-files.yml` releases the files of a project, for example a firmware or binaries. The logic is the same as for an image: the release pull request builds a candidate, and the release publishes this candidate with no new build.
+
+1. In the release pull request, `release-files.yml` runs the build action of the project on each runner of the input `builds`. It keeps the files as a candidate: the artifact `release-files-<version>-<key>`.
+2. With `manual-test: true`, the release pull request is a draft. A person downloads the files of the candidate and tests them, then marks the pull request as ready for review.
+3. `release-merge.yml` merges the pull request if it is not a draft and if all its checks pass.
+4. The merge starts `release-files.yml` on `main`. The workflow downloads the candidate and tags the commit. Then it publishes a GitHub release with the files, and deletes the candidates of this version and of the older versions.
+
+The release never builds the files: it publishes only the files of the release pull request. If no candidate has the key of the release commit, the release stops. See [A release of files with no candidate](#a-release-of-files-with-no-candidate).
+
+### The build action
+
+The project writes its build in a composite action: `.github/actions/release-build/action.yml`. The input `build-action` gives another folder. The action gets 3 inputs:
+
+| Input | Value |
+|-------|-------|
+| `build` | The name of the build: the first word of a line of `builds`, or `default`. |
+| `version` | The version of the release, from `VERSION`. |
+| `output-directory` | An empty folder. The action writes the files of the release in this folder, with no subfolder. |
+
+- The action runs in the checkout of the project, at the commit of the build: the head of the release pull request, or the merge of another pull request.
+- `uses:` takes no expression. Thus the workflow copies the folder of the action to `.owpac-release-build/` in the checkout, then runs this copy. `github.action_path` gives the copy.
+- The token of the build job can only read the repository.
+- Together, the builds write exactly the files of the input `files`. Each file comes from one build. An empty file, a folder, or a file that is not in `files` stops the workflow.
+- The action can use other actions, for example `actions/cache` or an action that installs a toolchain.
+
+An example for a firmware:
+
+```yaml
+name: release-build
+description: Build the release files of the project.
+inputs:
+  build:
+    description: The name of the build.
+  version:
+    description: The version of the release.
+  output-directory:
+    description: The folder of the release files.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@<commit> # <version>
+      with:
+        path: .tools
+        key: tools-${{ runner.os }}-${{ hashFiles('tools.lock') }}
+    - shell: bash
+      env:
+        OUTPUT: ${{ inputs.output-directory }}
+      run: |
+        ./build.sh
+        cp target/firmware.bin target/firmware.elf "$OUTPUT/"
+        (cd "$OUTPUT" && sha256sum firmware.bin > firmware.bin.sha256)
+```
+
+### Call release-files.yml
+
+`.github/workflows/release.yml` of the project:
+
+```yaml
+name: release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: owpac/actions/.github/workflows/release-files.yml@<commit of the tag> # 2026.11.1
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: write
+    with:
+      files: |
+        firmware.bin
+        firmware.bin.sha256
+        firmware.elf
+      build-paths: |
+        firmware/**
+      manual-test: true
+      check-pull-requests: false
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+```
+
+The block `with` of `.github/workflows/release-pr.yml` of the project gets 2 more inputs:
+
+```yaml
+    with:
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+      manual-test: true
+      version-files: |
+        firmware/Cargo.toml ^version = "(.+)"$
+        firmware/Cargo.lock ^name = "firmware"\nversion = "(.+)"$
+```
+
+`.github/workflows/release-merge.yml` does not change: see [Call the workflows](#call-the-workflows).
+
+### Build on more than one runner
+
+The input `builds` gives one build on each line: a name, then a runner. Each build runs on its runner, at the same time as the other builds. The action reads `inputs.build` to choose its target:
+
+```yaml
+      files: |
+        app-linux-x86_64
+        app-linux-aarch64
+        app-macos-x86_64
+        app-macos-aarch64
+      builds: |
+        linux-x86_64 ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+        linux-aarch64 ${{ vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+        macos-x86_64 macos-15-intel
+        macos-aarch64 macos-15
+      checksums-file: SHA256SUMS
+```
+
+- A build can run on macOS: the build jobs run no script of owpac/actions.
+- No build sees the files of the other builds. Thus `checksums-file` gives a file that the workflow writes after the builds, with the SHA-256 of all the files (the format of `sha256sum`). The release publishes it with the files.
+
+### The key of the candidate
+
+The key is a SHA-256 of the files of the build at the commit, and of the inputs `files`, `checksums-file`, `build-action` and the names of `builds`. The files of the build are:
+
+- `VERSION` and `.github/workflows/release*.yml`;
+- the folder of the build action;
+- the globs of the input `build-paths`, with the syntax of [The filter of the pull requests](#the-filter-of-the-pull-requests).
+
+A commit that changes no file of the build keeps the key: the release pull request keeps its candidate and its state. A commit that changes a file of the build gives a new key, and thus a new build. The runners of `builds` are not in the key: a switch of the runners keeps the candidate.
+
+The same files give the filter of the other pull requests. Another pull request builds the files, with no upload, only if it changes a file of the build. With `check-pull-requests: false`, the files build only in the release pull request.
+
+### Test the files before the merge
+
+Give `manual-test: true` to `release-pr.yml` and to `release-files.yml`:
+
+1. `release-pr.yml` opens the release pull request as a draft.
+2. Before each new build, `release-files.yml` converts the pull request to a draft again.
+3. The summary of the job `candidate` gives the files, their SHA-256, and the command to download them: `gh run download <run> -R <repository> -n <candidate>`.
+4. Test the files, then mark the pull request as ready for review. `release-merge.yml` merges it at its next run.
+
+Add the check of the workflow `release` to the ruleset of `main`. Then GitHub refuses a merge of the release pull request during a build.
+
+### The cache of the build
+
+A run of a pull request reads only the caches of its pull request and of `main`. Each release opens a new release pull request, and `release-files.yml` never builds on `main`. Thus the first build of each release pull request has no cache. To keep a cache, write the same cache in a job on `main`, for example in the CI of the project.
+
+### Dependabot and the build action
+
+Dependabot updates the actions of the build action only if `directories` gives its folder:
+
+```yaml
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/release-build
+```
+
+### The version in other files
+
+The input `version-files` of `release-pr.yml` writes the version in other files, in the same commit as `VERSION`. Give one file on each line: the path, a space, then a Ruby regular expression with one group. The group is the version. `^` and `$` match at the start and at the end of each line, and `\n` matches a new line.
+
+[Call release-files.yml](#call-release-filesyml) gives an example. Each file must have exactly one match. If not, `release-pr.yml` stops, and the branch `release` does not change. The version `YYYY.M.N` is also a correct version for Cargo.
+
 ## Inputs and secrets
 
 ### release-pr.yml
@@ -162,6 +334,8 @@ Do not add a block `concurrency` to the workflows of the project. The reusable w
 | `name` | the name of the repository | The name of the project in `CHANGELOG.md`. |
 | `runner-x64` | `ubuntu-24.04` | The runner of the job. |
 | `first-release-after-sha` | empty | A full commit SHA: the first release lists only the commits after it. See [The first release](#the-first-release). |
+| `version-files` | empty | Other files of the version, one on each line: the path, then a Ruby regular expression with one group. See [The version in other files](#the-version-in-other-files). |
+| `manual-test` | `false` | Opens the release pull request as a draft. Give the same value to `release-files.yml`. |
 | secret `RELEASE_APP_PRIVATE_KEY` | required | A private key of the GitHub App. |
 
 ### release-merge.yml
@@ -188,6 +362,26 @@ Do not add a block `concurrency` to the workflows of the project. The reusable w
 
 `release-docker.yml` has no secret: it uses `GITHUB_TOKEN`.
 
+### release-files.yml
+
+| Input | Default | Use |
+|-------|---------|-----|
+| `files` | required | The names of the files of the release, one on each line. Together, the builds give exactly these files. |
+| `build-action` | `.github/actions/release-build` | The folder of the build action of the project. See [The build action](#the-build-action). |
+| `build-paths` | empty | More files of the build, one glob on each line. See [The key of the candidate](#the-key-of-the-candidate). |
+| `builds` | empty | One build on each line: `<name> <runner>`. With no line, one build `default` runs on `runner-x64`. |
+| `checksums-file` | empty | The name of a file with the SHA-256 of all the files. The release publishes it with the files. |
+| `manual-test` | `false` | Converts the release pull request to a draft before each new build. Give the same value to `release-pr.yml`. |
+| `check-pull-requests` | `true` | Builds the files, with no upload, in each other pull request that changes a file of the build. |
+| `build-timeout-minutes` | `60` | The limit of each build, in minutes. |
+| `retention-days` | `90` | The number of days that the candidate stays. A public repository accepts 90 days at most. |
+| `name` | the name of the repository | The name of the project in the notes of the releases. |
+| `runner-x64` | `ubuntu-24.04` | The runner of the jobs that run the scripts. |
+| `check-only` | `false` | Builds the files with no upload and no release. For the tests of owpac/actions. |
+| `first-release-after-sha` | empty | A full commit SHA: the notes of the first release list only the commits after it. See [The first release](#the-first-release). |
+
+`release-files.yml` has no secret: it uses `GITHUB_TOKEN`.
+
 ### Runners
 
 The jobs that run the scripts need Ubuntu 24.04 with its Ruby 3.2. Do not give `ubuntu-latest`: it can be a newer Ubuntu. A runner of another provider must have the same software as the GitHub image of Ubuntu 24.04.
@@ -201,6 +395,7 @@ The runners `ubicloud-standard-2` (x64) and `ubicloud-standard-2-arm` (arm64) of
 | `release-pr.yml` | `contents: read`. The token of the App does the work. |
 | `release-merge.yml` | `contents: read`. The token of the App does the work. |
 | `release-docker.yml` | `contents: write` (the tags and the releases) and `packages: write` (the images). |
+| `release-files.yml` | `contents: write` (the tags and the releases), `actions: write` (the candidates) and `pull-requests: write` (the draft). |
 
 GitHub checks the permissions of each job of the called workflow, also of the jobs that do not run. Thus the calling job of `release-docker.yml` needs the 2 permissions, also for a pull request.
 
@@ -250,6 +445,7 @@ The jobs of a release can run again with no risk:
 - `promote` keeps an image `<version>` that has the files of the release: its digest does not change.
 - `publish` keeps a tag or a release that exists.
 - `latest` moves `latest` only after a correct `publish`. If a newer release tag exists, `latest` does not change.
+- `release` of `release-files.yml` keeps a tag, a draft release or a release that exists. It uploads the files to a draft again, then publishes it.
 
 ### The version has no tag
 
@@ -273,6 +469,25 @@ The job `publish` pushed the tag, then the creation of the GitHub release failed
 
 1. Read the log of the job `publish`.
 2. Run the failed jobs again, or push a correction to `main`. The run keeps the tag and the image, then publishes the release.
+
+### The tag exists, with a draft GitHub release
+
+The job `release` of `release-files.yml` created the draft release, then the upload or the publication failed. The users do not see a draft release. Do not delete the tag or the draft.
+
+1. Read the log of the job `release`.
+2. Run the failed jobs again, or push a correction to `main`. The run keeps the tag and the draft, uploads the files again, then publishes the release.
+
+The candidate stays until the release is published. Do not change an input of the key in the correction: the run then finds no candidate.
+
+### A release of files with no candidate
+
+The job `release` of `release-files.yml` found no candidate for the key of the release commit. Its log gives the name of the candidate. Possible causes:
+
+- A person merged the release pull request during a build, or after a build that failed.
+- A person deleted the candidate.
+- A commit changed `files`, `checksums-file`, `build-action`, the names of `builds` or a file of the build after the build of the candidate.
+
+The release never builds the files. Abandon the version (see [The version has no tag](#the-version-has-no-tag)): the new release pull request builds a new candidate.
 
 ### The GitHub release exists, and the job latest failed
 
@@ -412,7 +627,7 @@ bundle exec rubocop
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 ```
 
-The workflow [`test.yml`](.github/workflows/test.yml) runs these checks for each pull request. It also calls `release-docker.yml` with a minimal image ([`release/test/fixtures/docker`](release/test/fixtures/docker)): one time with PostgreSQL, one time with SQLite, with `check-only`.
+The workflow [`test.yml`](.github/workflows/test.yml) runs these checks for each pull request. It also calls `release-docker.yml` with a minimal image ([`release/test/fixtures/docker`](release/test/fixtures/docker)): one time with PostgreSQL, one time with SQLite, with `check-only`. It calls `release-files.yml` with a minimal build action ([`release/test/fixtures/files`](release/test/fixtures/files)), on an x64 runner and an arm64 runner, with `check-only`.
 
 owpac/actions releases itself with its own workflows: `self-release-pr.yml` and `self-release-merge.yml` call `release-pr.yml` and `release-merge.yml`. `self-release.yml` tags the release commit and publishes a GitHub release, with no image.
 
