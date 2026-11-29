@@ -2,6 +2,12 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
+## [v2026.11.4](https://github.com/owpac/actions/releases/tag/2026.11.4)
+
+### Bug fixes
+
+- **runner:** run the probe at no cost, with no delete of its run ([#7](https://github.com/owpac/actions/pull/7))
+
 ## [v2026.11.3](https://github.com/owpac/actions/releases/tag/2026.11.3)
 
 ### Features
