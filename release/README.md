@@ -22,6 +22,8 @@ The scripts use only the standard library of Ruby, and the Ruby of the runners (
 | [`scripts/install_git_cliff.rb`](scripts/install_git_cliff.rb) | `release-pr`, `publish`, `minitest` | Installs the fixed version of git-cliff, and checks its SHA-512. |
 | [`scripts/cliff.rb`](scripts/cliff.rb), [`cliff.toml`](cliff.toml) | `release-pr`, `publish` | The template of git-cliff, and the copy for the project. |
 
+The scripts of [`runner/scripts`](../runner/scripts) (the workflow `runner-switch.yml`) also use `scripts/actions.rb`, and their tests use `test/test_helper.rb`.
+
 ## From a push to a release
 
 ```mermaid

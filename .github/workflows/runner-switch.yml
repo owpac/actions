@@ -1,0 +1,221 @@
+# Move the Linux jobs of a private project to other runners (Ubicloud by default) when GitHub
+# refuses them for the billing of the account, then back to the runners of GitHub when GitHub
+# accepts them again: a reusable workflow.
+#
+# The workflows of the project read their runners in 2 repository variables, with the runners of
+# GitHub as default: runs-on: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}. This workflow writes or
+# deletes these variables. With no variables, the project uses the runners of GitHub.
+#
+#   - switch: after a run of the project that failed, the job reads the annotations of the failed
+#     jobs. If GitHub refused Linux jobs for the billing, the job writes RUNNER_X64 and
+#     RUNNER_ARM64, then runs the failed jobs again: the new attempt reads the new variables.
+#   - probe: while the variables exist, after each other run of the project and at each schedule
+#     event, a job on a runner of GitHub. During the block, GitHub refuses it: the job costs
+#     nothing, and continue-on-error keeps the run in success (no e-mail).
+#   - return: if GitHub started the probe, the job deletes the variables. The next runs of the
+#     project go back to the runners of GitHub. The probe costs 1 minute of GitHub, one time.
+#   - hide-probe and delete-run: GitHub shows a refused probe as a failed check on the commit of
+#     main. A run cannot delete itself: hide-probe sends the event repository_dispatch
+#     runner-switch-delete-run, and the job delete-run of a new run deletes the run after its end.
+#     The failed check then goes from the commit.
+#   - A manual run of the project (workflow_dispatch) writes the variables (input runners: switch)
+#     or deletes them (github).
+#
+# The jobs of this workflow, except the probe, run on the input runner-x64: GitHub refuses its own
+# runners during the block. The token of the GitHub App writes the variables and sends the event
+# repository_dispatch: GITHUB_TOKEN cannot write the variables. GITHUB_TOKEN reads the jobs and
+# their annotations, runs the failed jobs again, and deletes the runs.
+#
+# The README of owpac/actions gives the workflow of the project, its permissions and the limits.
+name: runner-switch
+
+on:
+  workflow_call:
+    inputs:
+      release-app-client-id:
+        description: The client ID of the GitHub App of the releases, with the permission Variables (read and write).
+        type: string
+        required: true
+      runners:
+        description: >-
+          For a manual run of the project (workflow_dispatch): switch writes the variables, github deletes them.
+          Give the input of the workflow of the project: it is empty for the other events.
+        type: string
+        default: ""
+      runner-x64:
+        description: The value of RUNNER_X64 during the switch, and the runner of the jobs of this workflow.
+        type: string
+        default: ubicloud-standard-2
+      runner-arm64:
+        description: The value of RUNNER_ARM64 during the switch.
+        type: string
+        default: ubicloud-standard-2-arm
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: A private key of the GitHub App of the releases.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  switch:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    permissions:
+      # Read the jobs, and run the failed jobs again.
+      actions: write
+      # Read the annotations of the jobs.
+      checks: read
+      contents: read
+    steps:
+      # The scripts of the commit of this workflow.
+      - &load-scripts
+        name: Load the scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .owpac-actions
+          persist-credentials: false
+      # With an empty ref, actions/checkout gives the default branch, with no error.
+      - &check-scripts
+        name: Check the commit of the scripts
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          scripts_sha="$(git -C .owpac-actions rev-parse HEAD)"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$scripts_sha" != "$WORKFLOW_SHA" ]; then
+            echo "::error::The scripts are at $scripts_sha, not at the commit of the workflow (\"$WORKFLOW_SHA\")."
+            exit 1
+          fi
+      - name: Decide the switch
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUNNERS: ${{ inputs.runners }}
+          SWITCH_RUNNER_X64: ${{ inputs.runner-x64 }}
+          SWITCH_RUNNER_ARM64: ${{ inputs.runner-arm64 }}
+        run: ruby .owpac-actions/runner/scripts/runner_switch.rb
+      # actions/create-github-app-token has no input permission-variables: with no input
+      # permission-*, the token gets all the permissions of the installation of the App. The job
+      # return makes the same token.
+      - name: Make a token of the App for the variables
+        if: steps.decide.outputs.variables != 'keep'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app-token
+        with:
+          client-id: ${{ inputs.release-app-client-id }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - name: Write the variables
+        if: steps.decide.outputs.variables != 'keep'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          ACTION: ${{ steps.decide.outputs.variables }}
+          SWITCH_RUNNER_X64: ${{ inputs.runner-x64 }}
+          SWITCH_RUNNER_ARM64: ${{ inputs.runner-arm64 }}
+        run: ruby .owpac-actions/runner/scripts/write_runner_variables.rb
+      - name: Run the failed jobs again
+        if: steps.decide.outputs.rerun == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: gh api --method POST "repos/$REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
+
+  # The vars context gives the variables of the repository of the project. The job does not run
+  # after a run of the project that failed: the job switch reads this run.
+  probe:
+    if: >-
+      (vars.RUNNER_X64 != '' || vars.RUNNER_ARM64 != '') && (
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'failure'
+      )
+    # A runner of GitHub, with no input: the probe tells if GitHub starts its own runners.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # A refused job gives the result success and no outputs (test of 2026-11-29). Thus the next
+    # jobs read the output started, not the result.
+    continue-on-error: true
+    permissions: {}
+    outputs:
+      started: ${{ steps.start.outputs.started }}
+    steps:
+      - name: Tell that GitHub started the probe
+        id: start
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
+  return:
+    needs: probe
+    if: needs.probe.outputs.started == 'true'
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    steps:
+      - *load-scripts
+      - *check-scripts
+      - name: Make a token of the App for the variables
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app-token
+        with:
+          client-id: ${{ inputs.release-app-client-id }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - name: Delete the variables
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          ACTION: delete
+          SWITCH_RUNNER_X64: ${{ inputs.runner-x64 }}
+          SWITCH_RUNNER_ARM64: ${{ inputs.runner-arm64 }}
+        run: ruby .owpac-actions/runner/scripts/write_runner_variables.rb
+
+  # The result is success also for a refused probe: continue-on-error.
+  hide-probe:
+    needs: probe
+    if: needs.probe.result == 'success' && needs.probe.outputs.started != 'true'
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    steps:
+      # The event repository_dispatch needs the permission Contents (write). An event of the App
+      # starts a run, like the event of a person.
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app-token
+        with:
+          client-id: ${{ inputs.release-app-client-id }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Ask a new run to delete this run
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          gh api --method POST "repos/$REPOSITORY/dispatches" -f event_type=runner-switch-delete-run -F "client_payload[run_id]=$RUN_ID"
+          echo "GitHub refused the probe: a new run will delete the run $RUN_ID."
+
+  delete-run:
+    if: github.event_name == 'repository_dispatch' && github.event.action == 'runner-switch-delete-run'
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 10
+    permissions:
+      # Read the jobs, and delete the run.
+      actions: write
+      # Read the annotations of the jobs.
+      checks: read
+      contents: read
+    steps:
+      - *load-scripts
+      - *check-scripts
+      - name: Delete the run of the refused probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.event.client_payload.run_id }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: ruby .owpac-actions/runner/scripts/delete_probe_run.rb
