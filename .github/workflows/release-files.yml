@@ -1,0 +1,87 @@
+# Release the files of a project: a reusable workflow.
+#
+# Temporary skeleton: a test of the GitHub features that the workflow needs, in a remote call
+# pinned by SHA. The next commits replace this file.
+#   - The copy of the build action of the project, then a local action (uses: ./...).
+#   - An input that the action does not declare.
+#   - The conversion of the pull request to a draft with GITHUB_TOKEN.
+#   - The answers of the API for a draft release.
+name: release-files
+
+on:
+  workflow_call:
+    inputs:
+      build-action:
+        description: The folder of the build action of the project.
+        type: string
+        default: .github/actions/release-build
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-24.04
+          - name: macos-arm64
+            runner: macos-15
+    name: build ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Copy the build action
+        env:
+          BUILD_ACTION: ${{ inputs.build-action }}
+        run: cp -R "$BUILD_ACTION" .owpac-release-build
+      - name: Build the files
+        uses: ./.owpac-release-build
+        with:
+          build: ${{ matrix.name }}
+          version: 0.0.0
+          output-directory: ${{ runner.temp }}/release-files
+          undeclared-input: test
+      - name: Show the files
+        run: ls -la "$RUNNER_TEMP/release-files" && cat "$RUNNER_TEMP"/release-files/*
+
+  draft:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Convert the pull request to a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr ready --undo "$NUMBER"
+          gh pr view "$NUMBER" --json isDraft
+      - name: Read a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          tag="test-draft-$GITHUB_RUN_ID"
+          gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$HEAD_SHA" --silent
+          gh release create "$tag" --draft --verify-tag --title "$tag" --notes "Test of a draft release."
+          echo "--- gh api releases/tags/$tag"
+          gh api "repos/$REPOSITORY/releases/tags/$tag" --jq '{draft, tag_name}' || echo "exit code $?"
+          echo "--- gh release view $tag"
+          gh release view "$tag" --json isDraft,tagName || echo "exit code $?"
+          echo "test" > "$RUNNER_TEMP/app.bin"
+          gh release upload "$tag" "$RUNNER_TEMP/app.bin" --clobber
+          gh release upload "$tag" "$RUNNER_TEMP/app.bin" --clobber
+          gh release view "$tag" --json assets --jq '.assets[].name'
+          gh release delete "$tag" --yes --cleanup-tag
