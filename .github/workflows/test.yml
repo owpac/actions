@@ -1,5 +1,5 @@
-# The CI of owpac/actions, for each pull request: the tests and the lint of the release scripts, the
-# lint of the workflows, and an integration test of release-docker.yml.
+# The CI of owpac/actions, for each pull request: the tests and the lint of the scripts (release/ and
+# runner/), the lint of the workflows, and an integration test of release-docker.yml.
 #
 # The integration test calls release-docker.yml of this commit with a minimal image
 # (release/test/fixtures/docker): one time with PostgreSQL, one time with SQLite. check-only builds
@@ -29,11 +29,14 @@ jobs:
       - name: Install git-cliff
         run: ruby release/scripts/install_git_cliff.rb
       # The Ruby of the runner (3.2) runs the scripts in the workflows: the tests use it too.
-      - name: Test the scripts with minitest
+      - name: Test the release scripts with minitest
         working-directory: release
         run: |
           ruby -v
           ruby -Iscripts -Itest -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
+      - name: Test the runner scripts with minitest
+        working-directory: runner
+        run: ruby -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
 
   rubocop:
     runs-on: ubuntu-24.04

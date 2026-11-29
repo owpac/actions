@@ -1,6 +1,6 @@
 # owpac/actions
 
-Reusable GitHub Actions workflows for the releases of a project. One update of this repository serves all the projects that call it.
+Reusable GitHub Actions workflows for the releases of a project, and for the runners of its jobs. One update of this repository serves all the projects that call it.
 
 The workflows give these releases:
 
@@ -14,8 +14,9 @@ The workflows give these releases:
 | [`release-pr.yml`](.github/workflows/release-pr.yml) | Opens and updates the pull request `chore: release YYYY.M.N`. |
 | [`release-merge.yml`](.github/workflows/release-merge.yml) | Merges the release pull request, if all its checks pass. |
 | [`release-docker.yml`](.github/workflows/release-docker.yml) | Builds, starts and releases the Docker image of a Rails project, with PostgreSQL or SQLite. |
+| [`runner-switch.yml`](.github/workflows/runner-switch.yml) | Moves the Linux jobs of a private project to Ubicloud when GitHub refuses them for the billing, then back to GitHub. See [Switch the runners when GitHub refuses the jobs](#switch-the-runners-when-github-refuses-the-jobs). |
 
-The Ruby scripts of [`release/scripts`](release/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the GitHub runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow. [`release/README.md`](release/README.md) tells how the jobs and the scripts work.
+The Ruby scripts of [`release/scripts`](release/scripts) and [`runner/scripts`](runner/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow. [`release/README.md`](release/README.md) tells how the jobs and the scripts work.
 
 ## How a release works
 
@@ -191,6 +192,8 @@ Do not add a block `concurrency` to the workflows of the project. The reusable w
 
 The jobs that run the scripts need Ubuntu 24.04 with its Ruby 3.2. Do not give `ubuntu-latest`: it can be a newer Ubuntu. A runner of another provider must have the same software as the GitHub image of Ubuntu 24.04.
 
+The runners `ubicloud-standard-2` (x64) and `ubicloud-standard-2-arm` (arm64) of Ubicloud have this software: Ubuntu 24.04, Ruby 3.2, gh, git, and Docker with buildx (test of 2026-11-29). [`runner-switch.yml`](#switch-the-runners-when-github-refuses-the-jobs) gives these runners to the jobs when GitHub refuses its own runners.
+
 ### Permissions
 
 | Workflow | Permissions of the calling job |
@@ -288,6 +291,104 @@ A run of a push to `main` uses the workflow and the inputs of the pushed commit.
 3. If the cause is in owpac/actions, update the pin of the project to a release with the correction. Merge this change to `main`. Its push uses the scripts of the new pin.
 4. If the cause is in the files of the image (the code or the `Dockerfile`), the release commit cannot pass the test. Abandon the version: see [The version has no tag](#the-version-has-no-tag).
 
+## Switch the runners when GitHub refuses the jobs
+
+GitHub refuses the jobs of the private repositories when the billing of the account blocks them, for example when the account reaches its spending limit. GitHub does not start these jobs: they fail with the annotation "The job was not started because recent account payments have failed or your spending limit needs to be increased". GitHub does not block the public repositories. During a block, GitHub started the jobs on the runners of Ubicloud (test of 2026-11-29).
+
+[`runner-switch.yml`](.github/workflows/runner-switch.yml) moves the Linux jobs of a project to the runners of Ubicloud during the block, then back to the runners of GitHub:
+
+1. GitHub refuses the Linux jobs of a run, and the run fails. `runner-switch.yml` writes the repository variables `RUNNER_X64` and `RUNNER_ARM64`, then runs the failed jobs again. The new attempt runs on Ubicloud.
+2. While the variables exist, each other run of the project, and each day, starts a probe: a job on a runner of GitHub. During the block, GitHub refuses the probe. The probe costs nothing, and the run stays in success.
+3. When GitHub starts the probe, `runner-switch.yml` deletes the 2 variables. The next runs go back to the runners of GitHub. Each probe that GitHub starts costs 1 minute of GitHub. Runs that end at the same time can start more than one probe.
+
+GitHub shows a refused probe as a failed check on the last commit of `main`. A new run of `runner-switch.yml` deletes the run of the probe after its end, in approximately 1 min. The failed check then goes from the commit.
+
+A project with no workflow `runner-switch.yml` does not change: its jobs use the runners of GitHub.
+
+### Prepare the switch
+
+1. Make an account and a project on Ubicloud. In the project, disable the premium runners: they are enabled by default, and they cost more.
+2. Install the GitHub App of Ubicloud on the repository.
+3. In the settings of the GitHub App of the releases, add the repository permission Variables (read and write). Then accept the new permission in the installation of the App.
+4. Change `runs-on` of each Linux job of the project, also in a matrix:
+   - x64: `${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}`
+   - arm64: `${{ vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}`
+5. Give the same values to the inputs `runner-x64` and `runner-arm64` of the release workflows (see [Call the workflows](#call-the-workflows)).
+6. Add the workflow `.github/workflows/runner-switch.yml` to the project:
+
+```yaml
+name: runner-switch
+
+on:
+  workflow_run:
+    workflows: [CI, release, release-pr, release-merge]
+    types: [completed]
+  repository_dispatch:
+    types: [runner-switch-delete-run]
+  schedule:
+    - cron: "37 6 * * *"
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: switch moves the Linux jobs to the runners of the switch, github moves them back to GitHub.
+        type: choice
+        options: [switch, github]
+
+permissions:
+  contents: read
+
+jobs:
+  runner-switch:
+    uses: owpac/actions/.github/workflows/runner-switch.yml@<commit of the tag> # <version>
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    with:
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      runners: ${{ inputs.runners }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+```
+
+- `workflows` gives the names of the workflows of the project that have Linux jobs. Do not add `runner-switch`.
+- GitHub reads the events `workflow_run`, `repository_dispatch` and `schedule` only in the workflow file of the default branch.
+- `repository_dispatch` starts the run that deletes the run of a refused probe. Keep the type `runner-switch-delete-run`.
+
+### Inputs, secret and permissions of runner-switch.yml
+
+| Input or secret | Default | Use |
+|-----------------|---------|-----|
+| `release-app-client-id` | required | The client ID of the GitHub App, with the permission Variables (read and write). |
+| `runners` | empty | For a manual run: `switch` writes the variables, `github` deletes them. Give `${{ inputs.runners }}`: the input is empty for the other events. |
+| `runner-x64` | `ubicloud-standard-2` | The value of `RUNNER_X64` during the switch, and the runner of the jobs of `runner-switch.yml`. |
+| `runner-arm64` | `ubicloud-standard-2-arm` | The value of `RUNNER_ARM64` during the switch. |
+| secret `RELEASE_APP_PRIVATE_KEY` | required | A private key of the GitHub App. |
+
+The calling job needs these permissions:
+
+- `actions: write`: read the jobs of a run, run the failed jobs again, and delete the run of a refused probe.
+- `checks: read`: read the annotations of the jobs.
+- `contents: read`: load the scripts.
+
+The token of the GitHub App writes the variables, because `GITHUB_TOKEN` cannot write them. It also sends the event `repository_dispatch`.
+
+### Switch the runners by hand
+
+- `gh workflow run runner-switch -f runners=switch` moves the Linux jobs to the runners of the switch. The probe moves them back when GitHub starts its runners.
+- `gh workflow run runner-switch -f runners=github` moves the Linux jobs back to GitHub. If GitHub still refuses them, the next failed run moves them again.
+
+To stop the switch, remove the workflow `runner-switch.yml` of the project, then delete the variables `RUNNER_X64` and `RUNNER_ARM64`.
+
+### The limits of the switch
+
+- The first run that GitHub refuses fails, and GitHub sends an e-mail. The new attempt of its failed jobs runs on Ubicloud.
+- Only the first attempt of a run runs again. If GitHub refuses a job again, for example a job that does not read the variables, the job stays failed.
+- The jobs on other runners of GitHub, for example macOS, stay on GitHub: the switch does not move them.
+- If GitHub also refuses the runners of the switch, the job `switch` fails with an error.
+- During the block, each run of the project gives one more run of `runner-switch.yml` in the Actions tab: the run that deletes the run of the probe.
+- The GitHub docs do not tell if a run after a run of Dependabot (`workflow_run`) gets the secrets. If not, the token of the App is not available: the next run of a person switches the jobs.
+
 ## The compatibility of the inputs
 
 The projects pin a commit of owpac/actions. Thus a project gets a change only when it updates its pin. Obey these rules for each change of an input:
@@ -306,6 +407,7 @@ Run the checks of the CI locally:
 # The tests, with the Ruby of the runners (3.2). The image has no git-cliff: the test of the
 # template release/cliff.toml is skipped.
 docker run --rm -v "$PWD:/w:ro" -w /w/release ruby:3.2 ruby -Iscripts -Itest -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
+docker run --rm -v "$PWD:/w:ro" -w /w/runner ruby:3.2 ruby -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
 # The test of the template, with the git-cliff of mise.toml.
 (cd release && mise exec -- ruby -Iscripts -Itest test/cliff_render_test.rb)
 # The lint of the scripts, with the Ruby of mise.toml.
