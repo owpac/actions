@@ -228,7 +228,8 @@ jobs:
           ref: ${{ needs.version.outputs.mode == 'candidate' && needs.version.outputs.commit || github.sha }}
           persist-credentials: false
       # uses: takes no expression: the step copies the build action to a fixed path. The folder
-      # .owpac-release-build stays in the checkout during the build, out of git.
+      # .owpac-release-build stays in the checkout during the build. .git/info/exclude hides it from
+      # git: a build that reads git status (a version with "dirty") sees a clean checkout.
       - name: Copy the build action of the project
         env:
           BUILD_ACTION: ${{ inputs.build-action }}
@@ -243,6 +244,7 @@ jobs:
           fi
           mkdir .owpac-release-build
           cp -R "$folder/." .owpac-release-build/
+          echo "/.owpac-release-build/" >> .git/info/exclude
           mkdir -p "$OUTPUT_DIRECTORY"
       - name: Build the files
         uses: ./.owpac-release-build

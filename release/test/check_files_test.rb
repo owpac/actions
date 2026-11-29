@@ -115,4 +115,17 @@ class CheckFilesTest < Minitest::Test
     assert_includes summary, "The candidate `release-files-2026.12.1-abc` has these files."
     assert_includes summary, "| `app.bin` | 3 | `#{Digest::SHA256.hexdigest("x64")}` |"
   end
+
+  def test_verify_refuses_a_line_of_the_manifest_that_is_not_correct
+    FileUtils.mkdir_p(File.join(@candidate, "files"))
+    File.write(File.join(@candidate, "manifest.sha256"), "abc app.bin\n")
+
+    assert_equal [ 'The line "abc app.bin" of manifest.sha256 is not "<SHA-256>  <name>".' ], CheckFiles.verify(@candidate)
+  end
+
+  def test_verify_refuses_a_candidate_with_no_manifest
+    FileUtils.mkdir_p(@candidate)
+
+    assert_equal [ "The candidate has no manifest.sha256." ], CheckFiles.verify(@candidate)
+  end
 end

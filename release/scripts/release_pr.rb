@@ -198,14 +198,14 @@ module ReleasePr
     end
 
     version = next_version(tags, now: Time.now)
-    # The script checks the other files of the version before any write.
-    version_contents = VersionFiles.contents(version, VersionFiles.parse(ENV.fetch("VERSION_FILES", "")))
     config = Cliff.config_from_environment(first_release_after_sha: after_sha)
     notes = run.call(Cliff.command(config, *commit_range, "--tag", version, "--unreleased", "--strip", "all"))
     if up_to_date?(version, run: run)
       say("the pull request of #{version} is up to date")
       return 0
     end
+    # The script checks the other files of the version before any write.
+    version_contents = VersionFiles.contents(version, VersionFiles.parse(ENV.fetch("VERSION_FILES", "")))
     if ENV["RELEASE_PR_DRY_RUN"] == "1"
       say("the next release is #{version}, after #{last_name}")
       say("the other files of the version: #{version_contents.keys.join(", ")}") unless version_contents.empty?

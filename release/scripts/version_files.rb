@@ -9,22 +9,28 @@
 #   app/Cargo.lock ^name = "app"\nversion = "(.+)"$
 #
 # Each file must have exactly one match. If one file has 0 matches or more than one, the script
-# raises an error before it writes a file: the branch release does not change.
+# raises an error before release_pr.rb writes a file: the branch release does not change. VERSION and
+# CHANGELOG.md cannot be in the input: release_pr.rb writes them.
 require_relative "actions"
 
 module VersionFiles
   # A file of the input version-files, and the expression of its version.
   Entry = Data.define(:path, :pattern)
+  # The files that release_pr.rb writes itself.
+  RELEASE_FILES = [ "VERSION", "CHANGELOG.md" ].freeze
 
   module_function
 
   # The entries of the input version-files. Raises ArgumentError for a line with no expression,
-  # an expression that Ruby refuses, or an expression with no group.
+  # an expression that Ruby refuses, or the path VERSION or CHANGELOG.md.
   def parse(text)
     lines = text.each_line(chomp: true).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
     lines.map do |line|
       path, source = line.split(/\s+/, 2)
       raise ArgumentError, "The line #{line.inspect} of the input version-files has no expression." if source.nil?
+      if RELEASE_FILES.include?(path.delete_prefix("./"))
+        raise ArgumentError, "The input version-files cannot give #{path}: the workflow release-pr writes this file."
+      end
 
       pattern = begin
         Regexp.new(source)
@@ -64,12 +70,5 @@ module VersionFiles
       content = new_contents.fetch(entry.path) { File.read(entry.path) }
       new_contents[entry.path] = replace(content, version, entry)
     end
-  end
-
-  # Writes the version in each file of entries, after the check of all the files. Returns the paths.
-  def write(version, entries)
-    new_contents = contents(version, entries)
-    new_contents.each { |path, content| File.write(path, content) }
-    new_contents.keys
   end
 end

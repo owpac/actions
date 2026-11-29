@@ -19,6 +19,8 @@ require_relative "actions"
 module CheckFiles
   MANIFEST = "manifest.sha256"
   FILES_FOLDER = "files"
+  # A line of the manifest: the SHA-256, 2 spaces, then the name of the file.
+  MANIFEST_LINE = /\A(\h{64})  (\S+)\z/
 
   # A file of the manifest: its name and its SHA-256.
   ManifestEntry = Data.define(:name, :sha256)
@@ -59,11 +61,17 @@ module CheckFiles
     names.map { |name| "#{Digest::SHA256.file(File.join(folder, name)).hexdigest}  #{name}\n" }.join
   end
 
-  # The entries of the manifest of candidate.
+  # The entries of the manifest of candidate. Raises ArgumentError if the candidate has no manifest,
+  # or for a line that is not "<SHA-256>  <name>".
   def read_manifest(candidate)
-    File.read(File.join(candidate, MANIFEST)).each_line(chomp: true).reject(&:empty?).map do |line|
-      sha256, name = line.split("  ", 2)
-      ManifestEntry.new(name: name, sha256: sha256)
+    path = File.join(candidate, MANIFEST)
+    raise ArgumentError, "The candidate has no #{MANIFEST}." unless File.file?(path)
+
+    File.read(path).each_line(chomp: true).reject(&:empty?).map do |line|
+      match = MANIFEST_LINE.match(line)
+      raise ArgumentError, "The line #{line.inspect} of #{MANIFEST} is not \"<SHA-256>  <name>\"." if match.nil?
+
+      ManifestEntry.new(name: match[2], sha256: match[1])
     end
   end
 
@@ -106,7 +114,11 @@ module CheckFiles
 
   # The errors of the files of candidate, compared with its manifest.
   def verify(candidate)
-    entries = read_manifest(candidate)
+    begin
+      entries = read_manifest(candidate)
+    rescue ArgumentError => error
+      return [ error.message ]
+    end
     folder = File.join(candidate, FILES_FOLDER)
     present = Dir.exist?(folder) ? Dir.children(folder).sort : []
     expected = entries.map(&:name)

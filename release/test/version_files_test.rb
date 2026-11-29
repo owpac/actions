@@ -99,54 +99,60 @@ class VersionFilesTest < Minitest::Test
     assert_includes error.message, "no group"
   end
 
-  def test_write_changes_all_the_files
+  def test_contents_change_all_the_files_and_write_nothing
     in_folder("app/Cargo.toml" => CARGO_TOML, "app/Cargo.lock" => CARGO_LOCK) do
       entries = VersionFiles.parse(<<~TEXT)
         app/Cargo.toml ^version = "(.+)"$
         app/Cargo.lock ^name = "app"\\nversion = "(.+)"$
       TEXT
 
-      paths = VersionFiles.write("2026.12.1", entries)
+      contents = VersionFiles.contents("2026.12.1", entries)
 
-      assert_equal [ "app/Cargo.toml", "app/Cargo.lock" ], paths
-      assert_includes File.read("app/Cargo.toml"), 'version = "2026.12.1"'
-      assert_includes File.read("app/Cargo.lock"), "name = \"app\"\nversion = \"2026.12.1\""
+      assert_equal [ "app/Cargo.toml", "app/Cargo.lock" ], contents.keys
+      assert_includes contents["app/Cargo.toml"], 'version = "2026.12.1"'
+      assert_includes contents["app/Cargo.lock"], "name = \"app\"\nversion = \"2026.12.1\""
+      assert_equal CARGO_TOML, File.read("app/Cargo.toml")
     end
   end
 
-  def test_write_changes_no_file_if_one_file_fails
+  def test_contents_refuse_all_the_files_if_one_file_fails
     in_folder("app/Cargo.toml" => CARGO_TOML, "app/Cargo.lock" => CARGO_LOCK) do
       entries = VersionFiles.parse(<<~TEXT)
         app/Cargo.toml ^version = "(.+)"$
         app/Cargo.lock ^version = "(.+)"$
       TEXT
 
-      assert_raises(ArgumentError) { VersionFiles.write("2026.12.1", entries) }
-
-      assert_equal CARGO_TOML, File.read("app/Cargo.toml")
+      assert_raises(ArgumentError) { VersionFiles.contents("2026.12.1", entries) }
     end
   end
 
-  def test_write_refuses_a_missing_file
+  def test_parse_refuses_the_files_of_release_pr
+    error = assert_raises(ArgumentError) { VersionFiles.parse("CHANGELOG.md ^## \\[(.+)\\]") }
+
+    assert_includes error.message, "cannot give CHANGELOG.md"
+    assert_raises(ArgumentError) { VersionFiles.parse("./VERSION ^(.+)$") }
+  end
+
+  def test_contents_refuse_a_missing_file
     in_folder({}) do
       entries = VersionFiles.parse('app/Cargo.toml ^version = "(.+)"$')
 
-      error = assert_raises(ArgumentError) { VersionFiles.write("2026.12.1", entries) }
+      error = assert_raises(ArgumentError) { VersionFiles.contents("2026.12.1", entries) }
 
       assert_includes error.message, "does not exist"
     end
   end
 
-  def test_write_applies_2_lines_of_the_same_file
+  def test_contents_apply_2_lines_of_the_same_file
     in_folder("app/version.txt" => "major=0.4.4\nminor=0.4.4\n") do
       entries = VersionFiles.parse(<<~TEXT)
         app/version.txt ^major=(.+)$
         app/version.txt ^minor=(.+)$
       TEXT
 
-      VersionFiles.write("2026.12.1", entries)
+      contents = VersionFiles.contents("2026.12.1", entries)
 
-      assert_equal "major=2026.12.1\nminor=2026.12.1\n", File.read("app/version.txt")
+      assert_equal "major=2026.12.1\nminor=2026.12.1\n", contents["app/version.txt"]
     end
   end
 end
