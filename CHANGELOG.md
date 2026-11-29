@@ -2,6 +2,18 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
-## [2026.11.1](https://github.com/owpac/actions/releases/tag/2026.11.1) - 2026-11-28
+## [v2026.11.2](https://github.com/owpac/actions/releases/tag/2026.11.2)
 
-The first release. The git history of `main` gives the changes before this release.
+### Features
+
+- list the commits of the first release, and recover a failed release ([#3](https://github.com/owpac/actions/pull/3))
+
+## [v2026.11.1](https://github.com/owpac/actions/releases/tag/2026.11.1)
+
+### Features
+
+- add the shared release workflows ([#1](https://github.com/owpac/actions/pull/1))
+
+### Other
+
+- start the repository
