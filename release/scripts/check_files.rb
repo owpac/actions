@@ -3,7 +3,7 @@
 #   ruby check_files.rb join     the job candidate: join the files of the builds into the candidate
 #   ruby check_files.rb verify   the job release: check the candidate before the release
 #
-# join reads PARTS: one folder for each build, with the files of the build. Each name of FILES must
+# join reads PARTS: one folder for each build (the name of the build), with the files of the build. Each name of FILES must
 # come from exactly one build. A file that is not in FILES, an empty file and a folder stop the
 # script. The script copies the files into CANDIDATE/files. With CHECKSUMS_FILE, it also writes
 # this file in CANDIDATE/files, with the SHA-256 of the other files (the format of sha256sum).

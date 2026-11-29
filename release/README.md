@@ -157,12 +157,12 @@ flowchart TD
 
 ### The key and the candidate
 
-`plan_build.rb` gives the key: a SHA-256 of the lines of `git ls-tree -r` for the files of the build, and of the inputs `files`, `checksums-file`, `build-action` and the names of `builds`. The files of the build are `VERSION`, `.github/workflows/release*.yml`, the folder of the build action, and the globs of `build-paths`.
+`plan_build.rb` gives the key: a SHA-256 of the lines of `git ls-tree -r` for the files of the build, and of 4 inputs. The inputs are `files`, `checksums-file`, `build-action` and the names of `builds`. The files of the build are `VERSION`, `.github/workflows/release*.yml`, the folder of the build action, and the globs of `build-paths`.
 
 - A release pull request builds the head of the pull request, not its merge with `main`. The squash merge on `main` has the same files: the release commit has the same key.
 - The candidate is the artifact `release-files-<version>-<key>`. It has the folder `files/` and the file `manifest.sha256`, with the SHA-256 of each file.
 - `find_candidate.rb` keeps only an artifact that has not expired, from a run of the branch `release` of the repository. A fork can also have a branch `release`, and its run can upload an artifact with the same name.
-- Each build uploads its files in the artifact `release-files-part-<name>` (1 day). The job `candidate` joins these parts.
+- Each build uploads its files in the artifact `release-files-part-<name>` (1 day), in a folder with the name of the build. The job `candidate` joins these parts.
 
 ### The concurrency groups of release-files.yml
 
@@ -187,6 +187,6 @@ flowchart TD
 - `test/cliff_render_test.rb` runs the real git-cliff on a temporary git repository. Without git-cliff, it is skipped, except in GitHub Actions.
 - `test/check_image_starts_test.rb` starts a local TCP server for the HTTP errors of the start test.
 - The job `integration` of [`test.yml`](../.github/workflows/test.yml) calls `release-docker.yml` with the image of [`test/fixtures/docker`](test/fixtures/docker), with PostgreSQL and with SQLite, in the mode `check-only`.
-- The job `integration-files` of `test.yml` calls `release-files.yml` with the build action of [`test/fixtures/files`](test/fixtures/files), on an x64 runner and an arm64 runner, in the mode `check-only`.
+- The jobs `integration-files` and `integration-files-default` of `test.yml` call `release-files.yml` with the build action of [`test/fixtures/files`](test/fixtures/files), in the mode `check-only`. The first job has 2 runners (x64 and arm64). The second job has the default build.
 
 The [README at the root](../README.md#development) gives the commands of the local checks.

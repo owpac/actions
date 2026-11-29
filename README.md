@@ -282,7 +282,7 @@ The input `builds` gives one build on each line: a name, then a runner. Each bui
 
 ### The key of the candidate
 
-The key is a SHA-256 of the files of the build at the commit, and of the inputs `files`, `checksums-file`, `build-action` and the names of `builds`. The files of the build are:
+The key is a SHA-256 of 2 parts: the files of the build at the commit, and 4 inputs. The inputs are `files`, `checksums-file`, `build-action` and the names of `builds`. The files of the build are:
 
 - `VERSION` and `.github/workflows/release*.yml`;
 - the folder of the build action;
@@ -627,7 +627,7 @@ bundle exec rubocop
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 ```
 
-The workflow [`test.yml`](.github/workflows/test.yml) runs these checks for each pull request. It also calls `release-docker.yml` with a minimal image ([`release/test/fixtures/docker`](release/test/fixtures/docker)): one time with PostgreSQL, one time with SQLite, with `check-only`. It calls `release-files.yml` with a minimal build action ([`release/test/fixtures/files`](release/test/fixtures/files)), on an x64 runner and an arm64 runner, with `check-only`.
+The workflow [`test.yml`](.github/workflows/test.yml) runs these checks for each pull request. It also calls `release-docker.yml` with a minimal image ([`release/test/fixtures/docker`](release/test/fixtures/docker)): one time with PostgreSQL, one time with SQLite, with `check-only`. It calls `release-files.yml` with a minimal build action ([`release/test/fixtures/files`](release/test/fixtures/files)), with `check-only`: one time on an x64 runner and an arm64 runner, one time with the default build.
 
 owpac/actions releases itself with its own workflows: `self-release-pr.yml` and `self-release-merge.yml` call `release-pr.yml` and `release-merge.yml`. `self-release.yml` tags the release commit and publishes a GitHub release, with no image.
 

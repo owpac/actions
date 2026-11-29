@@ -7,9 +7,10 @@
 # builds and starts the image on the 2 platforms, with no push and no release: also in the release
 # pull request.
 #
-# The integration test of release-files.yml calls release-files.yml of this commit with a minimal
-# build action (release/test/fixtures/files), on 2 runners: x64 and arm64. check-only builds and
-# joins the files, with no upload and no release.
+# The integration tests of release-files.yml call release-files.yml of this commit with a minimal
+# build action (release/test/fixtures/files): one time on 2 runners (x64 and arm64) with a checksums
+# file, one time with the default build. check-only builds and joins the files, with no upload and
+# no release.
 name: test
 
 on:
@@ -112,9 +113,25 @@ jobs:
         .github/workflows/test.yml
       check-only: true
 
-  # One check for the ruleset of main: the result of the 3 integration tests.
+  # The defaults of a project with one build: the build "default" on runner-x64, and no checksums
+  # file.
+  integration-files-default:
+    uses: ./.github/workflows/release-files.yml
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: write
+    with:
+      build-action: release/test/fixtures/files
+      files: app-default.bin
+      build-paths: |
+        release/**
+        .github/workflows/test.yml
+      check-only: true
+
+  # One check for the ruleset of main: the result of the 4 integration tests.
   integration-result:
-    needs: [integration, integration-files]
+    needs: [integration, integration-files, integration-files-default]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -123,6 +140,8 @@ jobs:
         env:
           RESULT: ${{ needs.integration.result }}
           FILES_RESULT: ${{ needs.integration-files.result }}
+          FILES_DEFAULT_RESULT: ${{ needs.integration-files-default.result }}
         run: |
-          echo "The integration tests of release-docker.yml: $RESULT. The integration test of release-files.yml: $FILES_RESULT."
-          [ "$RESULT" = success ] && [ "$FILES_RESULT" = success ]
+          echo "The integration tests of release-docker.yml: $RESULT."
+          echo "The integration tests of release-files.yml: $FILES_RESULT and $FILES_DEFAULT_RESULT."
+          [ "$RESULT" = success ] && [ "$FILES_RESULT" = success ] && [ "$FILES_DEFAULT_RESULT" = success ]
