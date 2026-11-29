@@ -50,6 +50,14 @@ module Actions
     end
   end
 
+  # Adds Markdown to the summary of the job, if the workflow gives GITHUB_STEP_SUMMARY.
+  def write_summary(markdown)
+    path = ENV.fetch("GITHUB_STEP_SUMMARY", "")
+    return if path.empty?
+
+    File.open(path, "a") { |file| file.puts(markdown) }
+  end
+
   # Writes a line of the log of the step.
   def log(message)
     puts message

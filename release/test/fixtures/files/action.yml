@@ -1,0 +1,25 @@
+# The build of the integration test of release-files.yml: test.yml gives this folder in the input
+# build-action. A project has its build action at .github/actions/release-build, the default value
+# of build-action.
+name: release-build
+description: Write one small file for each build, for the test of release-files.yml.
+inputs:
+  build:
+    description: The name of the build (input builds of release-files.yml).
+    required: true
+  version:
+    description: The version of the release.
+    required: true
+  output-directory:
+    description: The folder of the release files.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Write the file of the build
+      shell: bash
+      env:
+        BUILD: ${{ inputs.build }}
+        VERSION: ${{ inputs.version }}
+        OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+      run: ruby "$GITHUB_ACTION_PATH/build.rb"

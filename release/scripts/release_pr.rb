@@ -18,11 +18,17 @@
 # APP_SLUG gives the slug of the App: the commit has the name of the App. REPOSITORY, PROJECT_NAME
 # and FIRST_RELEASE_AFTER_SHA give the configuration of git-cliff (cliff.rb).
 #
+# VERSION_FILES gives other files of the version (the input version-files, see version_files.rb):
+# the script writes the version in these files too, in the same commit. MANUAL_TEST=true opens the
+# pull request as a draft: a person tests the files of the candidate, then marks the pull request
+# as ready for review. A pull request that is already open keeps its state.
+#
 #   RELEASE_PR_DRY_RUN=1   print the version and the changelog, and change nothing
 require "time"
 require_relative "actions"
 require_relative "cliff"
 require_relative "release_tags"
+require_relative "version_files"
 
 module ReleasePr
   UNRELEASED_VERSION = "0.0.0"
@@ -36,6 +42,11 @@ module ReleasePr
   PULL_REQUEST_HELP = <<~TEXT.strip
     Merge this pull request to release %<version>s. The workflow release-pr updates it after each push to main, and each day.
     The workflow release-merge merges it each day at 19:00 UTC, if all the checks pass. To stop the release, convert it to a draft.
+  TEXT
+  MANUAL_TEST_HELP = <<~TEXT.strip
+    This pull request releases %<version>s. The workflow release-pr updates it after each push to main, and each day.
+    Test the files of the candidate: the summary of the job candidate of the release workflow gives them. Then mark the pull request as ready for review.
+    Each new build of the files converts the pull request to a draft again. The workflow release-merge merges it each day at 19:00 UTC, if it is not a draft and if all the checks pass.
   TEXT
 
   module_function
@@ -122,8 +133,9 @@ module ReleasePr
     File.write("CHANGELOG.md", add_blank_lines(File.read("CHANGELOG.md")))
   end
 
-  # Commits VERSION and CHANGELOG.md, then pushes the branch release.
-  def push_release_branch(version, run:)
+  # Commits VERSION, CHANGELOG.md and the other files of the version, then pushes the branch
+  # release.
+  def push_release_branch(version, version_paths, run:)
     # The noreply address with the ID of the bot user: GitHub shows the avatar of the App.
     app_slug = Actions.read_environment("APP_SLUG")
     bot = "#{app_slug}[bot]"
@@ -131,16 +143,17 @@ module ReleasePr
     run.call([ "git", "config", "user.name", bot ])
     run.call([ "git", "config", "user.email", "#{bot_id}+#{bot}@users.noreply.github.com" ])
     run.call([ "git", "checkout", "--quiet", "-B", RELEASE_BRANCH ])
-    run.call([ "git", "add", "VERSION", "CHANGELOG.md" ])
+    run.call([ "git", "add", "VERSION", "CHANGELOG.md", *version_paths ])
     run.call([ "git", "commit", "--quiet", "-m", "#{RELEASE_COMMIT_PREFIX}#{version}" ])
     # The branch release belongs to this script: each run writes it again from main.
     run.call([ "git", "push", "--quiet", "--force", "origin", RELEASE_BRANCH ])
   end
 
   # The body of the release pull request: the help, then the notes. If the body is too long for
-  # GitHub, the notes become a link to CHANGELOG.md of the branch release.
-  def pull_request_body(version, notes, repository:)
-    help = format(PULL_REQUEST_HELP, version: version)
+  # GitHub, the notes become a link to CHANGELOG.md of the branch release. With manual_test, the
+  # help tells how to test the candidate.
+  def pull_request_body(version, notes, repository:, manual_test: false)
+    help = format(manual_test ? MANUAL_TEST_HELP : PULL_REQUEST_HELP, version: version)
     body = "#{help}\n\n#{notes}\n"
     return body if body.bytesize <= PULL_REQUEST_BODY_LIMIT
 
@@ -149,13 +162,15 @@ module ReleasePr
     "#{help}\n\nThe notes are too long for the pull request: read #{link} of the branch #{RELEASE_BRANCH}.\n"
   end
 
-  # Opens the release pull request, or updates the open one.
-  def open_or_update_pull_request(version, notes, repository:, run:)
+  # Opens the release pull request, or updates the open one. With manual_test, a new pull request
+  # is a draft. An open pull request keeps its state.
+  def open_or_update_pull_request(version, notes, repository:, run:, manual_test: false)
     title = "#{RELEASE_COMMIT_PREFIX}#{version}"
-    body = pull_request_body(version, notes, repository: repository)
+    body = pull_request_body(version, notes, repository: repository, manual_test: manual_test)
     number = open_pull_request_number(run: run)
     if number.empty?
-      run.call([ "gh", "pr", "create", "--base", "main", "--head", RELEASE_BRANCH, "--title", title, "--body", body ])
+      draft = manual_test ? [ "--draft" ] : []
+      run.call([ "gh", "pr", "create", "--base", "main", "--head", RELEASE_BRANCH, "--title", title, "--body", body, *draft ])
     else
       run.call([ "gh", "pr", "edit", number, "--title", title, "--body", body ])
     end
@@ -183,6 +198,8 @@ module ReleasePr
     end
 
     version = next_version(tags, now: Time.now)
+    # The script checks the other files of the version before any write.
+    version_contents = VersionFiles.contents(version, VersionFiles.parse(ENV.fetch("VERSION_FILES", "")))
     config = Cliff.config_from_environment(first_release_after_sha: after_sha)
     notes = run.call(Cliff.command(config, *commit_range, "--tag", version, "--unreleased", "--strip", "all"))
     if up_to_date?(version, run: run)
@@ -191,16 +208,21 @@ module ReleasePr
     end
     if ENV["RELEASE_PR_DRY_RUN"] == "1"
       say("the next release is #{version}, after #{last_name}")
+      say("the other files of the version: #{version_contents.keys.join(", ")}") unless version_contents.empty?
       Actions.log(notes)
       return 0
     end
 
     File.write("VERSION", "#{version}\n")
+    version_contents.each { |path, content| File.write(path, content) }
     # All of CHANGELOG.md starts after after_sha.
     write_changelog(version, config: config, range: Cliff.range_after(after_sha, "HEAD"), run: run)
 
-    push_release_branch(version, run: run)
-    open_or_update_pull_request(version, notes, repository: Actions.read_environment("REPOSITORY"), run: run)
+    push_release_branch(version, version_contents.keys, run: run)
+    open_or_update_pull_request(
+      version, notes,
+      repository: Actions.read_environment("REPOSITORY"), run: run, manual_test: ENV["MANUAL_TEST"] == "true"
+    )
     say("the pull request releases #{version}")
     0
   end

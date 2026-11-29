@@ -1,87 +1,371 @@
-# Release the files of a project: a reusable workflow.
+# Release the files of a project, for example a firmware or binaries: a reusable workflow. The
+# project calls it from its workflow release, for each push to main and each pull request, with no
+# filter paths.
 #
-# Temporary skeleton: a test of the GitHub features that the workflow needs, in a remote call
-# pinned by SHA. The next commits replace this file.
-#   - The copy of the build action of the project, then a local action (uses: ./...).
-#   - An input that the action does not declare.
-#   - The conversion of the pull request to a draft with GITHUB_TOKEN.
-#   - The answers of the API for a draft release.
+# The workflow release-pr opens the pull request "chore: release YYYY.M.N". The project gives its
+# build in a composite action: the input build-action gives its folder,
+# .github/actions/release-build by default. The action gets the inputs build, version and
+# output-directory, and writes the files of the release in output-directory. The input builds runs
+# the action on more than one runner, for example on Linux and on macOS. The scripts of
+# release/scripts do the work of the other jobs. Each job loads the scripts of the commit of this
+# workflow.
+#
+# The key of the files of the build is a SHA-256 of the files of the build (VERSION, the release
+# workflows, the folder of the build action and the globs of build-paths), and of the inputs that
+# change the files (plan_build.rb). A commit that changes no file of the build keeps the key.
+#
+# The release pull request builds the files only if no candidate of its key exists. The candidate
+# is the artifact release-files-<version>-<key>, with the files and their SHA-256. Thus a change of
+# the documentation keeps the candidate. With manual-test, the job version converts the pull request
+# to a draft before each new build: a person tests the files, then marks the pull request as ready
+# for review. release-merge.yml merges only a pull request that is not a draft.
+#
+# A push to main releases the version of VERSION if this version has no complete release:
+#   1. The job release waits for a build of the release pull request that runs or waits, then
+#      finds the candidate of the key of the release commit: no new build. With no candidate, the
+#      job stops with an error.
+#   2. It tags the release commit, creates a draft release, uploads the files, then publishes the
+#      release. git-cliff writes the notes after the tag.
+#   3. It deletes the candidates of this version and of the older versions. It keeps the candidates
+#      of a newer version.
+# A push to main with a released version releases nothing.
+#
+# Another pull request that changes a file of the build builds the files with no upload, unless
+# check-pull-requests is false.
+#
+# The job that calls this workflow gives the permissions contents: write, actions: write and
+# pull-requests: write.
 name: release-files
 
 on:
   workflow_call:
     inputs:
+      files:
+        description: >-
+          The names of the files of the release, one on each line. Together, the builds give exactly these files.
+        type: string
+        required: true
       build-action:
-        description: The folder of the build action of the project.
+        description: The folder of the composite action that builds the files of the project.
         type: string
         default: .github/actions/release-build
+      build-paths:
+        description: >-
+          More files of the build, one glob on each line. They give the key of the candidate and the filter of the pull
+          requests. VERSION, the release workflows and the folder of build-action are always files of the build.
+        type: string
+        default: ""
+      builds:
+        description: >-
+          The builds, one on each line: "<name> <runner>". The build action gets the name in its input build. With no
+          line, one build "default" runs on runner-x64.
+        type: string
+        default: ""
+      checksums-file:
+        description: >-
+          The name of a file that the workflow writes with the SHA-256 of all the files (the format of sha256sum). The
+          release publishes it with the files. Empty: no file.
+        type: string
+        default: ""
+      manual-test:
+        description: >-
+          Convert the release pull request to a draft before each new build, for a test by a person. Give the same value
+          to release-pr.yml.
+        type: boolean
+        default: false
+      check-pull-requests:
+        description: Build the files, with no upload, in each other pull request that changes a file of the build.
+        type: boolean
+        default: true
+      build-timeout-minutes:
+        description: The limit of each build, in minutes.
+        type: number
+        default: 60
+      retention-days:
+        description: The number of days that the candidate of the release pull request stays.
+        type: number
+        default: 90
+      name:
+        description: The name of the project in the notes of the releases. The default is the name of the repository.
+        type: string
+        default: ""
+      runner-x64:
+        description: The runner of the jobs that run the scripts (Ubuntu 24.04 with Ruby 3.2).
+        type: string
+        default: ubuntu-24.04
+      check-only:
+        description: Build the files with no upload and no release, also in the release pull request. For the tests of owpac/actions.
+        type: boolean
+        default: false
+      first-release-after-sha:
+        description: >-
+          A full commit SHA. The notes of the first release list only the commits after this commit, and one line for
+          the older git history. Give the same value to release-pr.yml. The value changes only the first release.
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
+# One release at a time: two runs must not read the same last tag. The pull requests have their
+# own group, so that they never cancel a release that waits.
+#
+# The release pull request uses the group release-candidates, with the job release: a lock on the
+# candidates. The job release waits for the build of the head of the release pull request, and its
+# cleanup never runs during a build. queue: max keeps each entry that waits (see
+# release-docker.yml).
+#
+# The workflow of the project must have no concurrency block with these groups: GitHub then cancels
+# the run (deadlock).
+concurrency:
+  group: >-
+    release-${{
+      !inputs.check-only && github.event_name == 'push' && 'main' ||
+      !inputs.check-only && github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository && 'candidates' ||
+      format('{0}-files', github.ref) }}
+  cancel-in-progress: false
+  queue: ${{ !inputs.check-only && github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository && 'max' || 'single' }}
+
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x64
-            runner: ubuntu-24.04
-          - name: macos-arm64
-            runner: macos-15
-    name: build ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+  version:
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    # actions: read finds the candidates. pull-requests: write converts the release pull request to
+    # a draft.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    outputs:
+      mode: ${{ steps.find.outputs.mode }}
+      version: ${{ steps.find.outputs.version }}
+      commit: ${{ steps.find.outputs.commit }}
+      key: ${{ steps.plan.outputs.key }}
+      artifact: ${{ steps.plan.outputs.artifact }}
+      builds: ${{ steps.plan.outputs.builds }}
+      build: ${{ steps.plan.outputs.build }}
     steps:
+      # fetch-depth 0 also fetches the tags, and the head of a pull request.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Copy the build action
-        env:
-          BUILD_ACTION: ${{ inputs.build-action }}
-        run: cp -R "$BUILD_ACTION" .owpac-release-build
-      - name: Build the files
-        uses: ./.owpac-release-build
+      # The scripts of the commit of this workflow. Do the checkout of the project first: a
+      # checkout at the root of the workspace empties the folder.
+      - &load-scripts
+        name: Load the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          build: ${{ matrix.name }}
-          version: 0.0.0
-          output-directory: ${{ runner.temp }}/release-files
-          undeclared-input: test
-      - name: Show the files
-        run: ls -la "$RUNNER_TEMP/release-files" && cat "$RUNNER_TEMP"/release-files/*
-
-  draft:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - name: Convert the pull request to a draft
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .owpac-actions
+          persist-credentials: false
+      # With an empty ref, actions/checkout gives the default branch, with no error.
+      - &check-scripts
+        name: Check the commit of the release scripts
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          NUMBER: ${{ github.event.pull_request.number }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: |
-          gh pr ready --undo "$NUMBER"
-          gh pr view "$NUMBER" --json isDraft
-      - name: Read a draft release
+          scripts_sha="$(git -C .owpac-actions rev-parse HEAD)"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$scripts_sha" != "$WORKFLOW_SHA" ]; then
+            echo "::error::The release scripts are at $scripts_sha, not at the commit of the workflow (\"$WORKFLOW_SHA\")."
+            exit 1
+          fi
+      - name: Find the mode and the version
+        id: find
         env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHECK_ONLY: ${{ inputs.check-only }}
+          CHECK_PULL_REQUESTS: ${{ inputs.check-pull-requests }}
+          KIND: files
+          PATHS: ${{ inputs.build-paths }}
+          BUILD_ACTION: ${{ inputs.build-action }}
+        run: ruby .owpac-actions/release/scripts/find_version.rb
+      - name: Plan the build
+        id: plan
+        if: steps.find.outputs.mode != 'none'
+        env:
+          MODE: ${{ steps.find.outputs.mode }}
+          VERSION: ${{ steps.find.outputs.version }}
+          COMMIT: ${{ steps.find.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           REPOSITORY: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+          FILES: ${{ inputs.files }}
+          BUILDS: ${{ inputs.builds }}
+          CHECKSUMS_FILE: ${{ inputs.checksums-file }}
+          BUILD_ACTION: ${{ inputs.build-action }}
+          PATHS: ${{ inputs.build-paths }}
+          RUNNER_X64: ${{ inputs.runner-x64 }}
+          MANUAL_TEST: ${{ inputs.manual-test }}
+        run: ruby .owpac-actions/release/scripts/plan_build.rb
+
+  # Each build runs the build action of the project on its runner, with no script of owpac/actions:
+  # the runner can be Linux or macOS. The token of the job can only read.
+  build:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    strategy:
+      matrix: ${{ fromJSON(needs.version.outputs.builds) }}
+    name: build ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.build-timeout-minutes }}
+    permissions:
+      contents: read
+    steps:
+      # The candidate builds the head of the release pull request, not its merge with main: the key
+      # is the key of the head. A check builds the merge.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.mode == 'candidate' && needs.version.outputs.commit || github.sha }}
+          persist-credentials: false
+      # uses: takes no expression: the step copies the build action to a fixed path. The folder
+      # .owpac-release-build stays in the checkout during the build, out of git.
+      - name: Copy the build action of the project
+        env:
+          BUILD_ACTION: ${{ inputs.build-action }}
+          OUTPUT_DIRECTORY: ${{ runner.temp }}/release-files
         run: |
-          tag="test-draft-$GITHUB_RUN_ID"
-          gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$HEAD_SHA" --silent
-          gh release create "$tag" --draft --verify-tag --title "$tag" --notes "Test of a draft release."
-          echo "--- gh api releases/tags/$tag"
-          gh api "repos/$REPOSITORY/releases/tags/$tag" --jq '{draft, tag_name}' || echo "exit code $?"
-          echo "--- gh release view $tag"
-          gh release view "$tag" --json isDraft,tagName || echo "exit code $?"
-          echo "test" > "$RUNNER_TEMP/app.bin"
-          gh release upload "$tag" "$RUNNER_TEMP/app.bin" --clobber
-          gh release upload "$tag" "$RUNNER_TEMP/app.bin" --clobber
-          gh release view "$tag" --json assets --jq '.assets[].name'
-          gh release delete "$tag" --yes --cleanup-tag
+          folder="${BUILD_ACTION:-.github/actions/release-build}"
+          folder="${folder#./}"
+          folder="${folder%/}"
+          if [ ! -f "$folder/action.yml" ] && [ ! -f "$folder/action.yaml" ]; then
+            echo "::error::The folder \"$folder\" of the input build-action has no action.yml."
+            exit 1
+          fi
+          mkdir .owpac-release-build
+          cp -R "$folder/." .owpac-release-build/
+          mkdir -p "$OUTPUT_DIRECTORY"
+      - name: Build the files
+        uses: ./.owpac-release-build
+        with:
+          build: ${{ matrix.name }}
+          version: ${{ needs.version.outputs.version }}
+          output-directory: ${{ runner.temp }}/release-files
+      # The job candidate joins the files of all the builds. overwrite: a new run of the failed jobs
+      # uploads the files again.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files-part-${{ matrix.name }}
+          path: ${{ runner.temp }}/release-files/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+          overwrite: true
+
+  candidate:
+    needs: [version, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 10
+    steps:
+      - *load-scripts
+      - *check-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/parts
+          pattern: release-files-part-*
+      - name: Check the files of the builds
+        env:
+          PARTS: ${{ runner.temp }}/parts
+          CANDIDATE: ${{ runner.temp }}/candidate
+          FILES: ${{ inputs.files }}
+          CHECKSUMS_FILE: ${{ inputs.checksums-file }}
+          VERSION: ${{ needs.version.outputs.version }}
+          KEY: ${{ needs.version.outputs.key }}
+          ARTIFACT: ${{ needs.version.outputs.artifact }}
+          UPLOAD: ${{ needs.version.outputs.mode == 'candidate' }}
+        run: ruby .owpac-actions/release/scripts/check_files.rb join
+      - name: Upload the candidate
+        if: needs.version.outputs.mode == 'candidate'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.version.outputs.artifact }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: ${{ inputs.retention-days }}
+          overwrite: true
+      - name: Give the command to download the candidate
+        if: needs.version.outputs.mode == 'candidate'
+        env:
+          ARTIFACT: ${{ needs.version.outputs.artifact }}
+        run: |
+          {
+            echo
+            echo "Download the candidate: \`gh run download $GITHUB_RUN_ID -R $GITHUB_REPOSITORY -n $ARTIFACT\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The job publishes the candidate of the release pull request, with no build. The lock of the
+  # candidates: the job waits for a build of the release pull request, and no build runs during the
+  # cleanup. timeout-minutes does not count the time in the queue.
+  release:
+    needs: version
+    if: needs.version.outputs.mode == 'release'
+    concurrency:
+      group: release-candidates
+      cancel-in-progress: false
+      queue: max
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      # fetch-depth 0 also fetches the tags. git push uses the credentials of the checkout. The
+      # script reads CHANGELOG.md of the release commit, not of this checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - *load-scripts
+      - *check-scripts
+      - name: Find the candidate of the release pull request
+        id: candidate
+        env:
+          ARTIFACT: ${{ needs.version.outputs.artifact }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: ruby .owpac-actions/release/scripts/find_candidate.rb
+      # The action checks the digest of the artifact. merge-multiple puts the files of the artifact
+      # directly in path.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.candidate.outputs.artifact-id }}
+          run-id: ${{ steps.candidate.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+          merge-multiple: true
+      - name: Check the files of the candidate
+        env:
+          CANDIDATE: ${{ runner.temp }}/candidate
+        run: ruby .owpac-actions/release/scripts/check_files.rb verify
+      # git-cliff writes the notes of the release. If it does not run, the notes use the section of
+      # CHANGELOG.md: an error of its install must not stop the release.
+      - name: Install git-cliff
+        continue-on-error: true
+        run: ruby .owpac-actions/release/scripts/install_git_cliff.rb
+      - name: Tag the commit and publish the release with the files
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ needs.version.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPOSITORY: ${{ github.repository }}
+          PROJECT_NAME: ${{ inputs.name }}
+          FIRST_RELEASE_AFTER_SHA: ${{ inputs.first-release-after-sha }}
+          FILES_DIRECTORY: ${{ runner.temp }}/candidate
+        run: ruby .owpac-actions/release/scripts/publish_release.rb
+      - name: Delete the candidates of the published version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: ruby .owpac-actions/release/scripts/delete_artifacts.rb
