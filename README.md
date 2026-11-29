@@ -298,10 +298,10 @@ GitHub refuses the jobs of the private repositories when the billing of the acco
 [`runner-switch.yml`](.github/workflows/runner-switch.yml) moves the Linux jobs of a project to the runners of Ubicloud during the block, then back to the runners of GitHub:
 
 1. GitHub refuses the Linux jobs of a run, and the run fails. `runner-switch.yml` writes the repository variables `RUNNER_X64` and `RUNNER_ARM64`, then runs the failed jobs again. The new attempt runs on Ubicloud.
-2. While the variables exist, each other run of the project, and each day, starts a probe: a job on a runner of GitHub. During the block, GitHub refuses the probe. The probe costs nothing, and the run stays in success.
+2. While the variables exist, each other run of the project starts a probe: a job on a runner of GitHub. During the block, GitHub refuses the probe. The probe costs nothing, and the run stays in success.
 3. When GitHub starts the probe, `runner-switch.yml` deletes the 2 variables. The next runs go back to the runners of GitHub. Each probe that GitHub starts costs 1 minute of GitHub. Runs that end at the same time can start more than one probe.
 
-GitHub shows a refused probe as a failed check on the last commit of `main`. A new run of `runner-switch.yml` deletes the run of the probe after its end, in approximately 1 min. The failed check then goes from the commit.
+The run of the probe is attached to the last commit of `main`, but its checks are not in the state of the commit: a refused probe gives no red X. The checks of the events `workflow_run`, `workflow_dispatch` and `repository_dispatch` are not in this state (test of 2026-11-29).
 
 A project with no workflow `runner-switch.yml` does not change: its jobs use the runners of GitHub.
 
@@ -323,10 +323,6 @@ on:
   workflow_run:
     workflows: [CI, release, release-pr, release-merge]
     types: [completed]
-  repository_dispatch:
-    types: [runner-switch-delete-run]
-  schedule:
-    - cron: "37 6 * * *"
   workflow_dispatch:
     inputs:
       runners:
@@ -352,8 +348,8 @@ jobs:
 ```
 
 - `workflows` gives the names of the workflows of the project that have Linux jobs. Do not add `runner-switch`.
-- GitHub reads the events `workflow_run`, `repository_dispatch` and `schedule` only in the workflow file of the default branch.
-- `repository_dispatch` starts the run that deletes the run of a refused probe. Keep the type `runner-switch-delete-run`.
+- GitHub reads the event `workflow_run` only in the workflow file of the default branch.
+- The workflow has no `schedule`: the probe runs only after a run of the project. With no run of the project, the variables stay, and they cost nothing.
 
 ### Inputs, secret and permissions of runner-switch.yml
 
@@ -367,11 +363,11 @@ jobs:
 
 The calling job needs these permissions:
 
-- `actions: write`: read the jobs of a run, run the failed jobs again, and delete the run of a refused probe.
+- `actions: write`: read the jobs of a run, and run the failed jobs again.
 - `checks: read`: read the annotations of the jobs.
 - `contents: read`: load the scripts.
 
-The token of the GitHub App writes the variables, because `GITHUB_TOKEN` cannot write them. It also sends the event `repository_dispatch`.
+The token of the GitHub App writes the variables, because `GITHUB_TOKEN` cannot write them.
 
 ### Switch the runners by hand
 
@@ -386,8 +382,8 @@ To stop the switch, remove the workflow `runner-switch.yml` of the project, then
 - Only the first attempt of a run runs again. If GitHub refuses a job again, for example a job that does not read the variables, the job stays failed.
 - The jobs on other runners of GitHub, for example macOS, stay on GitHub: the switch does not move them.
 - If GitHub also refuses the runners of the switch, the job `switch` fails with an error.
-- During the block, each run of the project gives one more run of `runner-switch.yml` in the Actions tab: the run that deletes the run of the probe.
-- The GitHub docs do not tell if a run after a run of Dependabot (`workflow_run`) gets the secrets. If not, the token of the App is not available: the next run of a person switches the jobs.
+- Each run of the project gives a run of `runner-switch.yml` in the Actions tab. With no variables and no refused job, all its jobs are skipped.
+- The GitHub docs do not tell if a run after a run of Dependabot (`workflow_run`) gets the secrets. If not, the token of the App is not available for the jobs `switch` and `return`: the next run of a person moves the jobs.
 
 ## The compatibility of the inputs
 

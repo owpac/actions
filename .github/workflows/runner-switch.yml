@@ -9,22 +9,18 @@
 #   - switch: after a run of the project that failed, the job reads the annotations of the failed
 #     jobs. If GitHub refused Linux jobs for the billing, the job writes RUNNER_X64 and
 #     RUNNER_ARM64, then runs the failed jobs again: the new attempt reads the new variables.
-#   - probe: while the variables exist, after each other run of the project and at each schedule
-#     event, a job on a runner of GitHub. During the block, GitHub refuses it: the job costs
-#     nothing, and continue-on-error keeps the run in success (no e-mail).
+#   - probe: while the variables exist, after each other run of the project, a job on a runner of
+#     GitHub. During the block, GitHub refuses it: the job costs nothing, and continue-on-error
+#     keeps the run in success (no e-mail). The checks of a run of workflow_run are not in the
+#     state of the commit (test of 2026-11-29): the refused probe gives no red X on main.
 #   - return: if GitHub started the probe, the job deletes the variables. The next runs of the
 #     project go back to the runners of GitHub. Each probe that GitHub starts costs 1 minute.
-#   - hide-probe and delete-run: GitHub shows a refused probe as a failed check on the commit of
-#     main. A run cannot delete itself: hide-probe sends the event repository_dispatch
-#     runner-switch-delete-run, and the job delete-run of a new run deletes the run after its end.
-#     The failed check then goes from the commit.
 #   - A manual run of the project (workflow_dispatch) writes the variables (input runners: switch)
 #     or deletes them (github).
 #
-# The jobs of this workflow, except the probe, run on the input runner-x64: GitHub refuses its own
-# runners during the block. The token of the GitHub App writes the variables and sends the event
-# repository_dispatch: GITHUB_TOKEN cannot write the variables. GITHUB_TOKEN reads the jobs and
-# their annotations, runs the failed jobs again, and deletes the runs.
+# The jobs switch and return run on the input runner-x64: GitHub refuses its own runners during the
+# block. The token of the GitHub App writes the variables: GITHUB_TOKEN cannot write them.
+# GITHUB_TOKEN reads the jobs and their annotations, and runs the failed jobs again.
 #
 # The README of owpac/actions gives the workflow of the project, its permissions and the limits.
 name: runner-switch
@@ -134,15 +130,13 @@ jobs:
   # after a run of the project that failed: the job switch reads this run.
   probe:
     if: >-
-      (vars.RUNNER_X64 != '' || vars.RUNNER_ARM64 != '') && (
-        github.event_name == 'schedule' ||
-        github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'failure'
-      )
+      (vars.RUNNER_X64 != '' || vars.RUNNER_ARM64 != '') &&
+      github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'failure'
     # A runner of GitHub, with no input: the probe tells if GitHub starts its own runners.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # A refused job gives the result success and no outputs (test of 2026-11-29). Thus the next
-    # jobs read the output started, not the result.
+    # A refused job gives the result success and no outputs (test of 2026-11-29). Thus the job
+    # return reads the output started, not the result.
     continue-on-error: true
     permissions: {}
     outputs:
@@ -174,48 +168,3 @@ jobs:
           SWITCH_RUNNER_X64: ${{ inputs.runner-x64 }}
           SWITCH_RUNNER_ARM64: ${{ inputs.runner-arm64 }}
         run: ruby .owpac-actions/runner/scripts/write_runner_variables.rb
-
-  # The result is success also for a refused probe: continue-on-error.
-  hide-probe:
-    needs: probe
-    if: needs.probe.result == 'success' && needs.probe.outputs.started != 'true'
-    runs-on: ${{ inputs.runner-x64 }}
-    timeout-minutes: 5
-    steps:
-      # The event repository_dispatch needs the permission Contents (write). An event of the App
-      # starts a run, like the event of a person.
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        id: app-token
-        with:
-          client-id: ${{ inputs.release-app-client-id }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-      - name: Ask a new run to delete this run
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          gh api --method POST "repos/$REPOSITORY/dispatches" -f event_type=runner-switch-delete-run -f "client_payload[run_id]=$RUN_ID"
-          echo "GitHub refused the probe: a new run will delete the run $RUN_ID."
-
-  delete-run:
-    if: github.event_name == 'repository_dispatch' && github.event.action == 'runner-switch-delete-run'
-    runs-on: ${{ inputs.runner-x64 }}
-    timeout-minutes: 10
-    permissions:
-      # Read the jobs, and delete the run.
-      actions: write
-      # Read the annotations of the jobs.
-      checks: read
-      contents: read
-    steps:
-      - *load-scripts
-      - *check-scripts
-      - name: Delete the run of the refused probe
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.event.client_payload.run_id }}
-          WORKFLOW_REF: ${{ github.workflow_ref }}
-        run: ruby .owpac-actions/runner/scripts/delete_probe_run.rb
