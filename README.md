@@ -409,7 +409,7 @@ A pull request builds the image only if it changes one of these files, relative 
 
 The input `paths` adds more globs. A glob uses a part of the syntax of the filter `paths` of GitHub: `*` gives each character except `/`, `**` gives each character, and `?` gives one character except `/`. The filter reads `!` and `[` as text, and gives a warning. The release pull request always builds its candidate.
 
-A new push to another pull request cancels the check of the older commit.
+A new push to another pull request cancels the check of the older commit, except with `check-only`.
 
 The workflow builds or releases only for a push to `main` and for a pull request. Another event gives no build.
 
