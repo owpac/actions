@@ -96,6 +96,10 @@ permissions:
 # own group, so that they never cancel a release that waits. The group of a pull request also has
 # the database: the 2 calls of test.yml in owpac/actions run at the same time.
 #
+# In another pull request, a new push cancels the check of the older commit: its builds can take
+# a long time. The release pull request and check-only never cancel a run: test.yml of
+# owpac/actions cancels its older runs with its own group.
+#
 # The release pull request uses the group release-candidates, with the jobs promote and cleanup of
 # the releases: a lock on the package of the candidates. The job cleanup never deletes the package
 # during the build of a candidate. The job promote waits for the build of the head of the release
@@ -111,7 +115,9 @@ concurrency:
       !inputs.check-only && github.event_name == 'push' && 'main' ||
       !inputs.check-only && github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository && 'candidates' ||
       format('{0}-{1}', github.ref, inputs.database) }}
-  cancel-in-progress: false
+  cancel-in-progress: >-
+    ${{ !inputs.check-only && github.event_name == 'pull_request' &&
+      !(github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository) }}
   queue: ${{ !inputs.check-only && github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository && 'max' || 'single' }}
 
 env:

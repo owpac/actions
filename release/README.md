@@ -121,7 +121,7 @@ The build pushes each platform by digest, with no tag. Then it pulls this exact 
 |-------|------|--------|
 | `release-main` | each push to `main` | One release at a time: two runs never read the same last tag. |
 | `release-candidates` (`queue: max`) | the release pull request, and the jobs `promote` and `cleanup` | `promote` waits for the build of the head of the pull request. `cleanup` never deletes the package during a build. |
-| `release-<ref>-<database>` | each other pull request | The pull requests never cancel a release. |
+| `release-<ref>-<database>` | each other pull request | The pull requests never cancel a release. A new push cancels the check of the older commit, except with `check-only`. |
 
 ## release-files.yml
 
