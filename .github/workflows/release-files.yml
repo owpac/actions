@@ -10,9 +10,10 @@
 # release/scripts do the work of the other jobs. Each job loads the scripts of the commit of this
 # workflow.
 #
-# The key of the files of the build is a SHA-256 of the files of the build (VERSION, the release
-# workflows, the folder of the build action and the globs of build-paths), and of the inputs that
-# change the files (plan_build.rb). A commit that changes no file of the build keeps the key.
+# The key of the files of the build (plan_build.rb) is a SHA-256 of all the files of the
+# repository, except the files of the input ignore-paths, and of the inputs that change the files.
+# VERSION, the release workflows and the folder of the build action always stay in the key. A
+# commit that changes no file of the key, for example a change of the documentation, keeps the key.
 #
 # The release pull request builds the files only if no candidate of its key exists. The candidate
 # is the artifact release-files-<version>-<key>, with the files and their SHA-256. Thus a change of
@@ -30,7 +31,8 @@
 #      of a newer version.
 # A push to main with a released version releases nothing.
 #
-# Another pull request that changes a file of the build builds the files with no upload, unless
+# Another pull request that changes a file of the build (VERSION, the release workflows, the folder
+# of the build action and the globs of paths) builds the files with no upload, unless
 # check-pull-requests is false.
 #
 # The job that calls this workflow gives the permissions contents: write, actions: write and
@@ -49,10 +51,16 @@ on:
         description: The folder of the composite action that builds the files of the project.
         type: string
         default: .github/actions/release-build
-      build-paths:
+      paths:
         description: >-
-          More files of the build, one glob on each line. They give the key of the candidate and the filter of the pull
-          requests. VERSION, the release workflows and the folder of build-action are always files of the build.
+          More files of the build for the filter of the pull requests, one glob on each line. VERSION, the release
+          workflows and the folder of build-action are always files of the build.
+        type: string
+        default: ""
+      ignore-paths:
+        description: >-
+          Files that do not change the files of the release, one pattern on each line, with the syntax of .dockerignore
+          and relative to the root of the repository. They are not in the key of the candidate.
         type: string
         default: ""
       builds:
@@ -208,7 +216,8 @@ jobs:
           BUILDS: ${{ inputs.builds }}
           CHECKSUMS_FILE: ${{ inputs.checksums-file }}
           BUILD_ACTION: ${{ inputs.build-action }}
-          PATHS: ${{ inputs.build-paths }}
+          PATHS: ${{ inputs.paths }}
+          IGNORE_PATHS: ${{ inputs.ignore-paths }}
           RUNNER_X64: ${{ inputs.runner-x64 }}
           CHECK_ONLY: ${{ inputs.check-only }}
           CHECK_PULL_REQUESTS: ${{ inputs.check-pull-requests }}

@@ -14,8 +14,8 @@
 # RELEASE_APP_PRIVATE_KEY). The workflow of the project must have no concurrency block with the
 # group release-pr: GitHub then cancels the run (deadlock).
 #
-# For release-files.yml, the input version-files writes the version in other files too, and the
-# input manual-test opens the pull request as a draft.
+# For release-files.yml, the input version-files writes the version in other files too. For
+# release-files.yml and release-docker.yml, the input manual-test opens the pull request as a draft.
 name: release-pr
 
 on:
@@ -48,7 +48,8 @@ on:
         default: ""
       manual-test:
         description: >-
-          Open the pull request as a draft, for a test of the files by a person. Give the same value to release-files.yml.
+          Open the pull request as a draft, for a test of the candidate by a person. Give the same value to
+          release-files.yml or release-docker.yml.
         type: boolean
         default: false
     secrets:

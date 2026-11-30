@@ -18,7 +18,7 @@
 # another branch than main, and each other event, give the mode none.
 # IMAGE and CANDIDATE are optional: a release with no image gives no package.
 #
-# Outputs: mode, version, commit, tree, package (where the build pushes) and push (true or false).
+# Outputs: mode, version, commit, package (where the build pushes) and push (true or false).
 require_relative "actions"
 
 module FindVersion
@@ -186,12 +186,10 @@ module FindVersion
       commit = run.call([ "git", "log", "-1", "--format=%H", "--", "VERSION" ])
       Actions.log("Check only: no release.") if check_only
       mode = check_only ? "none" : find_push_mode(version, commit, repository: repository, run: run)
-      built_commit = commit
     when :other
       Actions.warning("Only a push to #{MAIN_BRANCH} and a pull request can build or release: no build.")
       commit = run.call([ "git", "rev-parse", "HEAD" ])
       mode = "none"
-      built_commit = commit
     else
       commit = Actions.read_environment("HEAD_SHA")
       mode = if check_only
@@ -202,11 +200,7 @@ module FindVersion
       # The checkout of a pull request is its merge with the base branch: the build uses these
       # files, and HEAD^1 is the base branch.
       mode = filter_check(changed_files(run: run), IMAGE_FILES + parse_globs(ENV.fetch("PATHS", ""))) if mode == "check" && ENV["FILTER"] != "false"
-      built_commit = "HEAD"
     end
-    # The candidate has the hash of the files (git tree), not the hash of the commit: the squash
-    # merge makes a new commit on main, but with the same files as the pull request.
-    tree = run.call([ "git", "rev-parse", "#{built_commit}^{tree}" ])
 
     target = find_build_target(mode, image: ENV.fetch("IMAGE", ""), candidate: ENV.fetch("CANDIDATE", ""))
     Actions.log("Mode: #{mode}, version: #{version}, package: #{target.package}.")
@@ -214,7 +208,6 @@ module FindVersion
       "mode" => mode,
       "version" => version,
       "commit" => commit,
-      "tree" => tree,
       "package" => target.package,
       "push" => target.push
     )

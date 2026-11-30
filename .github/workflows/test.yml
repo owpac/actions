@@ -77,10 +77,11 @@ jobs:
         database: [postgres, sqlite]
     uses: ./.github/workflows/release-docker.yml
     # GitHub checks the permissions of each job of release-docker.yml, also of the jobs that do
-    # not run. check-only pushes nothing.
+    # not run. check-only pushes nothing and changes no pull request.
     permissions:
       contents: write
       packages: write
+      pull-requests: write
     with:
       database: ${{ matrix.database }}
       context: release/test/fixtures/docker
@@ -108,7 +109,7 @@ jobs:
         x64 ubuntu-24.04
         arm64 ubuntu-24.04-arm
       checksums-file: SHA256SUMS
-      build-paths: |
+      paths: |
         release/**
         .github/workflows/test.yml
       check-only: true
@@ -124,7 +125,7 @@ jobs:
     with:
       build-action: release/test/fixtures/files
       files: app-default.bin
-      build-paths: |
+      paths: |
         release/**
         .github/workflows/test.yml
       check-only: true
