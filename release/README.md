@@ -4,6 +4,8 @@ This folder has the implementation of the reusable workflows: the Ruby scripts o
 
 The scripts use only the standard library of Ruby, and the Ruby of the runners (3.2). Each job loads the scripts of the commit of its workflow (`job.workflow_sha`), in the folder `.owpac-actions`.
 
+The scripts serve 2 release workflows: `release-docker.yml` (an image) and `release-files.yml` (files). The 2 workflows share the mode, the version, the tags, the notes and the GitHub release. The sections from [From a push to a release](#from-a-push-to-a-release) to [The concurrency groups](#the-concurrency-groups) tell how `release-docker.yml` works. The section [release-files.yml](#release-filesyml) tells how `release-files.yml` works.
+
 ## The files
 
 | File | Job | Work |
@@ -11,14 +13,19 @@ The scripts use only the standard library of Ruby, and the Ruby of the runners (
 | [`scripts/actions.rb`](scripts/actions.rb) | all | The shared helpers: run a command, read a variable, write an output, a warning or an error. |
 | [`scripts/release_tags.rb`](scripts/release_tags.rb) | `release-pr`, `publish`, `latest`, `cleanup` | The release tags `YYYY.M.N`: sort them, and find the newest, the oldest and the previous release. |
 | [`scripts/release_pr.rb`](scripts/release_pr.rb) | `release-pr` | Finds the next version, writes `VERSION` and `CHANGELOG.md` on the branch `release`, and opens or updates its pull request. |
+| [`scripts/version_files.rb`](scripts/version_files.rb) | `release-pr` | Writes the version in the files of the input `version-files`. Each file must have exactly one match. |
 | [`scripts/merge_release_pr.rb`](scripts/merge_release_pr.rb) | `release-merge` | Merges the release pull request if it is CLEAN, not a draft, and on the head of `main`. |
-| [`scripts/find_version.rb`](scripts/find_version.rb) | `version` | Finds the mode of the run, the version, the release commit and its tree. |
+| [`scripts/find_version.rb`](scripts/find_version.rb) | `version` | Finds the mode of the run, the version, the release commit and its tree. `FILTER=false` keeps the mode `check` with no filter, for `release-files.yml`. |
+| [`scripts/plan_build.rb`](scripts/plan_build.rb) | `version` (files) | Gives the key of the files of the build, the name of the candidate, the matrix of the builds and the folder of the build action. Then it decides the build, with the filter of the pull requests. |
+| [`scripts/find_candidate.rb`](scripts/find_candidate.rb) | `version`, `release` (files) | Finds the candidate of a key: an artifact of a run of the branch `release` of the repository. |
+| [`scripts/check_files.rb`](scripts/check_files.rb) | `version`, `candidate`, `release` (files) | Reads the input `files`, joins the files of the builds, writes the manifest and the checksums file, then checks the candidate before the release. |
 | [`scripts/check_image_starts.rb`](scripts/check_image_starts.rb) | `build` | Starts the image and sends `GET /up` 2 times, 15 s apart. |
 | [`scripts/join_images.rb`](scripts/join_images.rb) | `merge` | Joins the images of the 2 platforms in one tag. |
 | [`scripts/promote_candidate.rb`](scripts/promote_candidate.rb) | `promote` | Gives the image of the release files to `IMAGE:<version>`: it keeps an earlier image, or copies the candidate. |
-| [`scripts/publish_release.rb`](scripts/publish_release.rb) | `publish` | Pushes the tag, then publishes the GitHub release with the notes of git-cliff. |
+| [`scripts/publish_release.rb`](scripts/publish_release.rb) | `publish`, `release` (files) | Pushes the tag, then publishes the GitHub release with the notes of git-cliff. With files: a draft release, the upload of the files, then the publication. |
 | [`scripts/tag_latest.rb`](scripts/tag_latest.rb) | `latest` | Gives `IMAGE:latest` the digest of `IMAGE:<version>`, if the version is the newest release tag. It reads the tags with the API of GitHub: the job has no checkout of the project. |
 | [`scripts/delete_candidates.rb`](scripts/delete_candidates.rb) | `cleanup` | Deletes the candidates of the published versions. |
+| [`scripts/delete_artifacts.rb`](scripts/delete_artifacts.rb) | `release` (files) | Deletes the candidates of the published version and of the older versions. |
 | [`scripts/install_git_cliff.rb`](scripts/install_git_cliff.rb) | `release-pr`, `publish`, `minitest` | Installs the fixed version of git-cliff, and checks its SHA-512. |
 | [`scripts/cliff.rb`](scripts/cliff.rb), [`cliff.toml`](cliff.toml) | `release-pr`, `publish` | The template of git-cliff, and the copy for the project. |
 
@@ -116,6 +123,55 @@ The build pushes each platform by digest, with no tag. Then it pulls this exact 
 | `release-candidates` (`queue: max`) | the release pull request, and the jobs `promote` and `cleanup` | `promote` waits for the build of the head of the pull request. `cleanup` never deletes the package during a build. |
 | `release-<ref>-<database>` | each other pull request | The pull requests never cancel a release. |
 
+## release-files.yml
+
+```mermaid
+flowchart TD
+  pr["release-pr: VERSION, the version files, CHANGELOG.md, branch release"] --> version["version: mode candidate, key of the files of the build"]
+  version --> head{"Newer commit on the pull request, or a candidate of the key?"}
+  head -- yes --> keep["No build: the pull request keeps its candidate and its state"]
+  head -- no --> draft["draft (manual-test): convert the pull request to a draft"]
+  draft --> build["build: the build action of the project, on each runner"]
+  build --> join["candidate: join and check the files, upload release-files-VERSION-KEY"]
+  join --> merge{"release-merge: CLEAN, not a draft, on the head of main?"}
+  keep --> merge
+  merge -- yes --> main["Squash merge: the release commit on main"]
+  main --> release["release: find and check the candidate of the key"]
+  release -- "no candidate" --> stop["The job fails: the release never builds the files"]
+  release --> publish["Tag, draft release, upload of the files, publication"]
+  publish --> cleanup["Delete the candidates of this version and of the older versions"]
+```
+
+### The modes
+
+`find_version.rb` with `FILTER=false` gives the same modes as for `release-docker.yml`, but a pull request keeps the mode `check`. `plan_build.rb` then filters it: the output `build` is `true` only if the pull request changes a file of the build. The jobs change:
+
+| Mode | Jobs |
+|------|------|
+| `release` | `release`: find the candidate, publish the files, delete the candidates |
+| `candidate` | `draft` (with `manual-test`), `build` and `candidate` (upload), only if no candidate of the key exists |
+| `check` | `build` and `candidate` (no upload), only if the pull request changes a file of the build |
+| `none` | none |
+
+`check-pull-requests: false` gives `build: false` to the other pull requests. `check-only` keeps the filter and ignores `check-pull-requests`, for the tests of owpac/actions.
+
+### The key and the candidate
+
+`plan_build.rb` gives the key: a SHA-256 of the lines of `git ls-tree -r` for the files of the build, and of 4 inputs. The inputs are `files`, `checksums-file`, `build-action` and the names of `builds`. The files of the build are `VERSION`, `.github/workflows/release*.yml`, the folder of the build action, and the globs of `build-paths`.
+
+- A release pull request builds the head of the pull request, not its merge with `main`. The squash merge on `main` has the same files: the release commit has the same key.
+- The candidate is the artifact `release-files-<version>-<key>`. It has the folder `files/` and the file `manifest.sha256`, with the SHA-256 of each file.
+- `find_candidate.rb` keeps only an artifact that has not expired, from a run of the branch `release` of the repository. A fork can also have a branch `release`, and its run can upload an artifact with the same name.
+- Each build uploads its files in the artifact `release-files-part-<key>-<name>` (1 day), in a folder with the name of the build. The job `candidate` joins the parts of its key: 2 calls of the workflow in the same run do not mix their parts.
+
+### The concurrency groups of release-files.yml
+
+| Group | Runs | Effect |
+|-------|------|--------|
+| `release-main` | each push to `main` | One release at a time. |
+| `release-candidates` (`queue: max`) | the release pull request, and the job `release` | `release` waits for the build of the head of the pull request. The cleanup never runs during a build. |
+| `release-<ref>-files` | each other pull request | The pull requests never cancel a release. A new push cancels the check of the older commit, except with `check-only`. |
+
 ## The changelog and the notes
 
 - `release_pr.rb` writes all of `CHANGELOG.md` again at each run, from the release tags (`git cliff --output`). A commit that came late goes into the section of its release.
@@ -131,5 +187,6 @@ The build pushes each platform by digest, with no tag. Then it pulls this exact 
 - `test/cliff_render_test.rb` runs the real git-cliff on a temporary git repository. Without git-cliff, it is skipped, except in GitHub Actions.
 - `test/check_image_starts_test.rb` starts a local TCP server for the HTTP errors of the start test.
 - The job `integration` of [`test.yml`](../.github/workflows/test.yml) calls `release-docker.yml` with the image of [`test/fixtures/docker`](test/fixtures/docker), with PostgreSQL and with SQLite, in the mode `check-only`.
+- The jobs `integration-files` and `integration-files-default` of `test.yml` call `release-files.yml` with the build action of [`test/fixtures/files`](test/fixtures/files), in the mode `check-only`. The first job has 2 runners (x64 and arm64). The second job has the default build.
 
 The [README at the root](../README.md#development) gives the commands of the local checks.

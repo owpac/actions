@@ -3,14 +3,15 @@
 # The modes:
 #   release     a push to main with a version to release: the image goes to IMAGE
 #   none        a push to main with no version to release, or a pull request that changes no
-#               file of the image
+#               file of the build
 #   candidate   the release pull request: the image goes to CANDIDATE
-#   check       each other pull request: the build checks the image
+#   check       each other pull request: the build checks the image or the files
 #
 # A project starts the workflow for each pull request, with no filter paths. In mode check, the
 # script compares the files of the pull request with IMAGE_FILES and the globs of PATHS (one glob
 # on each line). If no file matches, the mode is none: the workflow builds nothing. The release
-# pull request always builds its candidate.
+# pull request always gives the mode candidate. FILTER=false keeps the mode check with no filter:
+# release-files.yml filters the pull requests in plan_build.rb.
 #
 # CHECK_ONLY=true gives the mode check to each pull request, also the release pull request, and
 # the mode none to a push: the tests of owpac/actions push no image and release nothing. A push to
@@ -24,6 +25,9 @@ module FindVersion
   UNRELEASED_VERSION = "0.0.0"
   RELEASE_BRANCH = "release"
   MAIN_BRANCH = "main"
+  # The files of the build of each release workflow: VERSION and the release workflows of the
+  # project. release-files.yml adds the folder of the build action (plan_build.rb).
+  BUILD_FILES = [ "VERSION", ".github/workflows/release*.yml" ].freeze
   # The files that change the image or its start, relative to the root of the repository:
   #   - the files that the Dockerfile reads before COPY . . (the build of the gems);
   #   - the files that only the start of the image reads: the production settings, and the schemas
@@ -45,8 +49,7 @@ module FindVersion
     "config/queue.yml",
     "config/recurring.yml",
     "db/*_schema.rb",
-    "VERSION",
-    ".github/workflows/release*.yml"
+    *BUILD_FILES
   ].freeze
 
   # Where the build of a run pushes its image. push is false when the build only checks it.
@@ -113,13 +116,13 @@ module FindVersion
     Regexp.new("\\A#{source.join}\\z")
   end
 
-  # The globs of the input paths: one glob on each line. The empty lines and the lines that start
-  # with # have no effect. A glob with ! or [ gives a warning: glob_pattern reads these characters
-  # as text.
-  def parse_globs(text)
-    globs = text.each_line(chomp: true).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
+  # The globs of an input: one glob on each line. The empty lines and the lines that start with #
+  # have no effect. A glob with ! or [ gives a warning: glob_pattern reads these characters as
+  # text.
+  def parse_globs(text, input: "paths")
+    globs = Actions.input_lines(text)
     globs.select { |glob| glob.match?(/[!\[]/) }.each do |glob|
-      Actions.warning("The glob #{glob.inspect} of the input paths has ! or [: the filter reads these characters as text.")
+      Actions.warning("The glob #{glob.inspect} of the input #{input} has ! or [: the filter reads these characters as text.")
     end
     globs
   end
@@ -138,16 +141,23 @@ module FindVersion
     changed_files.select { |file| patterns.any? { |pattern| pattern.match?(file) } }
   end
 
-  # The mode of a pull request in mode check: "check" if it changes a file of the image, else
+  # The files that a pull request changes. The checkout of a pull request is its merge with the base
+  # branch: HEAD^1 is the base branch. --no-renames: a file that moves gives its old path and its
+  # new path.
+  def changed_files(run:)
+    run.call([ "git", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD" ]).lines(chomp: true)
+  end
+
+  # The mode of a pull request in mode check: "check" if it changes a file of the build, else
   # "none".
   def filter_check(changed_files, globs)
     matched_files = image_files(changed_files, globs)
     if matched_files.empty?
-      Actions.log("The pull request changes no file of the image: no build.")
+      Actions.log("The pull request changes no file of the build: no build.")
       return "none"
     end
 
-    Actions.log("The pull request changes files of the image: #{matched_files.first(5).join(", ")}.")
+    Actions.log("The pull request changes files of the build: #{matched_files.first(5).join(", ")}.")
     "check"
   end
 
@@ -190,11 +200,7 @@ module FindVersion
       end
       # The checkout of a pull request is its merge with the base branch: the build uses these
       # files, and HEAD^1 is the base branch.
-      if mode == "check"
-        # --no-renames: a file that moves gives its old path and its new path.
-        changed_files = run.call([ "git", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD" ]).lines(chomp: true)
-        mode = filter_check(changed_files, IMAGE_FILES + parse_globs(ENV.fetch("PATHS", "")))
-      end
+      mode = filter_check(changed_files(run: run), IMAGE_FILES + parse_globs(ENV.fetch("PATHS", ""))) if mode == "check" && ENV["FILTER"] != "false"
       built_commit = "HEAD"
     end
     # The candidate has the hash of the files (git tree), not the hash of the commit: the squash

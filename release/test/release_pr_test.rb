@@ -180,4 +180,48 @@ class ReleasePrTest < Minitest::Test
     refute_includes body, notes
     assert_includes output, "the pull request gives a link to CHANGELOG.md"
   end
+
+  def test_body_with_manual_test_tells_how_to_test_the_candidate
+    body = ReleasePr.pull_request_body("2026.11.2", "- add the menu", repository: "owpac/example", manual_test: true)
+
+    assert body.start_with?("This pull request releases 2026.11.2.")
+    assert_includes body, "Then mark the pull request as ready for review."
+    assert body.end_with?("\n\n- add the menu\n")
+  end
+
+  PR_LIST = [ "gh", "pr", "list", "--head", "release" ]
+  PR_CREATE = [ "gh", "pr", "create" ]
+
+  def test_new_pull_request_with_manual_test_is_a_draft
+    runner = FakeRunner.new
+    ReleasePr.open_or_update_pull_request("2026.11.2", "- add the menu", repository: "owpac/example", run: runner, manual_test: true)
+
+    assert_equal "--draft", runner.calls_with(PR_CREATE).first.last
+  end
+
+  def test_new_pull_request_with_no_manual_test_is_not_a_draft
+    runner = FakeRunner.new
+    ReleasePr.open_or_update_pull_request("2026.11.2", "- add the menu", repository: "owpac/example", run: runner)
+
+    refute_includes runner.calls_with(PR_CREATE).first, "--draft"
+  end
+
+  def test_open_pull_request_keeps_its_state
+    runner = FakeRunner.new
+    runner.respond(PR_LIST, "12")
+    ReleasePr.open_or_update_pull_request("2026.11.2", "- add the menu", repository: "owpac/example", run: runner, manual_test: true)
+
+    assert_empty runner.calls_with(PR_CREATE)
+    refute_includes runner.calls_with([ "gh", "pr", "edit", "12" ]).first, "--draft"
+  end
+
+  def test_commit_adds_the_other_files_of_the_version
+    runner = FakeRunner.new
+    ENV["APP_SLUG"] = "example-releases"
+    ReleasePr.push_release_branch("2026.11.2", [ "app/Cargo.toml", "app/Cargo.lock" ], run: runner)
+
+    assert_equal [ "git", "add", "VERSION", "CHANGELOG.md", "app/Cargo.toml", "app/Cargo.lock" ], runner.calls_with([ "git", "add" ]).first
+  ensure
+    ENV.delete("APP_SLUG")
+  end
 end

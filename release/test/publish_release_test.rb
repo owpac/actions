@@ -1,3 +1,5 @@
+require "fileutils"
+require "tmpdir"
 require_relative "test_helper"
 require_relative "../scripts/publish_release"
 
@@ -228,5 +230,78 @@ class PublishReleaseTest < Minitest::Test
 
     assert notes.start_with?("### Features\n\n- add the menu\n\n")
     assert_includes @output, "::warning::git-cliff gave no section for 2026.11.2"
+  end
+
+  FILES = [
+    CheckFiles::ManifestEntry.new(name: "app.bin", sha256: "1" * 64),
+    CheckFiles::ManifestEntry.new(name: "SHA256SUMS", sha256: "2" * 64)
+  ].freeze
+  VIEW_DRAFT = [ "gh", "release", "view", "2026.11.2", "--json", "isDraft", "--jq", ".isDraft" ].freeze
+  PATHS = [ "/candidate/files/app.bin", "/candidate/files/SHA256SUMS" ].freeze
+
+  def test_notes_of_a_release_with_files_give_their_sha256
+    notes = PublishRelease.release_notes(CHANGELOG, version: "2026.11.2", image: "", repository: REPOSITORY, files: FILES)
+
+    assert_equal "### Features\n\n- add the menu\n\nFiles:\n\n- `app.bin`: SHA-256 `#{"1" * 64}`\n- `SHA256SUMS`: SHA-256 `#{"2" * 64}`", notes
+  end
+
+  def publish_with_files
+    standard_output { PublishRelease.publish("2026.11.2", "notes", run: @runner, paths: PATHS) }
+  end
+
+  def test_new_release_with_files_starts_as_a_draft
+    @runner.fail(VIEW_DRAFT, "release not found")
+
+    publish_with_files
+
+    assert_equal [
+      [ "gh", "release", "create", "2026.11.2", "--draft", "--verify-tag", "--title", "2026.11.2", "--notes", "notes" ],
+      [ "gh", "release", "upload", "2026.11.2", *PATHS, "--clobber" ],
+      [ "gh", "release", "edit", "2026.11.2", "--draft=false" ]
+    ], @runner.calls.last(3)
+  end
+
+  def test_draft_of_an_earlier_run_gets_the_files_then_the_publication
+    @runner.respond(VIEW_DRAFT, "true")
+
+    publish_with_files
+
+    assert_empty @runner.calls_with([ "gh", "release", "create" ])
+    assert_equal [ [ "gh", "release", "upload", "2026.11.2", *PATHS, "--clobber" ], [ "gh", "release", "edit", "2026.11.2", "--draft=false" ] ], @runner.calls.last(2)
+  end
+
+  def test_published_release_with_files_stays
+    @runner.respond(VIEW_DRAFT, "false")
+
+    publish_with_files
+
+    assert_equal [ VIEW_DRAFT ], @runner.calls
+  end
+
+  def test_error_of_the_api_stops_the_release_with_files
+    @runner.fail(VIEW_DRAFT, "HTTP 502: Bad Gateway")
+
+    assert_raises(Actions::CommandError) { publish_with_files }
+    assert_empty @runner.calls_with([ "gh", "release", "create" ])
+  end
+
+  def test_release_reads_the_files_of_the_manifest_of_the_candidate
+    Dir.mktmpdir do |candidate|
+      FileUtils.mkdir_p(File.join(candidate, "files"))
+      File.write(File.join(candidate, "manifest.sha256"), "#{"1" * 64}  app.bin\n")
+      @runner.fail([ "git", "rev-parse" ])
+      @runner.fail(VIEW_DRAFT, "release not found")
+      @runner.respond(TAG_LIST, "2026.11.1\n2026.11.2")
+      @runner.respond(GIT_CLIFF, "## [2026.11.2](https://example.com/2026.11.2) - 2026-11-23\n\n- add the menu")
+      standard_output do
+        PublishRelease.release(
+          version: "2026.11.2", commit: "a1b2c3", image: "", repository: REPOSITORY, after_sha: "", config: CONFIG, run: @runner,
+          files_directory: candidate
+        )
+      end
+
+      assert_equal [ "gh", "release", "upload", "2026.11.2", File.join(candidate, "files", "app.bin"), "--clobber" ], @runner.calls_with([ "gh", "release", "upload" ]).first
+      assert_includes @runner.calls_with([ "gh", "release", "create" ]).first.last, "- `app.bin`: SHA-256 `#{"1" * 64}`"
+    end
   end
 end
