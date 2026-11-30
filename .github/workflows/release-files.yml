@@ -152,10 +152,11 @@ jobs:
       build-action: ${{ steps.plan.outputs.build-action }}
     steps:
       # A push needs the history and the tags (fetch-depth 0). A pull request needs only its merge
-      # commit and the 2 parents: the base branch and the head of the pull request.
+      # commit and the 2 parents: the base branch and the head of the pull request. In an expression,
+      # 0 is false: thus the expression gives 2 first, then 0.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'push' && 0 || 2 }}
+          fetch-depth: ${{ github.event_name != 'push' && 2 || 0 }}
           persist-credentials: false
       # The scripts of the commit of this workflow. Do the checkout of the project first: a
       # checkout at the root of the workspace empties the folder.
