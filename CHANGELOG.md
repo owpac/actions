@@ -2,6 +2,12 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
+## [v2026.11.6](https://github.com/owpac/actions/releases/tag/2026.11.6)
+
+### Bug fixes
+
+- publish each release through a draft, and cancel the older checks of release-docker.yml ([#11](https://github.com/owpac/actions/pull/11))
+
 ## [v2026.11.5](https://github.com/owpac/actions/releases/tag/2026.11.5)
 
 ### Features
