@@ -19,6 +19,7 @@ class PlanBuildTest < Minitest::Test
     "100644 blob 5555\tdocs/guide.md"
   ].freeze
   GLOBS = PlanBuild.build_globs(".github/actions/release-build", "firmware/**")
+  IGNORE_PATHS = "*.md\ndocs/\n"
   INPUTS = { "files" => [ "app.bin" ], "builds" => [ "default" ], "checksums-file" => "", "build-action" => ".github/actions/release-build" }.freeze
 
   def setup
@@ -48,32 +49,46 @@ class PlanBuildTest < Minitest::Test
     assert_raises(ArgumentError) { PlanBuild.parse_builds("a ubuntu-24.04\na macos-15", default_runner: "ubuntu-24.04") }
   end
 
-  def test_entries_are_the_files_of_the_build
+  def test_entries_are_all_the_files_except_the_ignored_files
     @runner.respond(LS_TREE, TREE.join("\0"))
 
-    entries = PlanBuild.build_entries(HEAD_SHA, GLOBS, run: @runner)
+    entries = PlanBuild.build_entries(HEAD_SHA, ".github/actions/release-build", IGNORE_PATHS, run: @runner)
 
     assert_equal [ TREE[0], TREE[2], TREE[3] ], entries
   end
 
-  def test_a_change_of_the_documentation_keeps_the_key
+  def test_with_no_ignored_file_the_entries_are_all_the_files
     @runner.respond(LS_TREE, TREE.join("\0"))
-    key = PlanBuild.key(PlanBuild.build_entries(HEAD_SHA, GLOBS, run: @runner), INPUTS)
+
+    assert_equal TREE, PlanBuild.build_entries(HEAD_SHA, ".github/actions/release-build", "", run: @runner)
+  end
+
+  def test_ignored_files_do_not_remove_the_files_of_the_build
+    @runner.respond(LS_TREE, TREE.join("\0"))
+
+    entries = PlanBuild.build_entries(HEAD_SHA, ".github/actions/release-build", "**", run: @runner)
+
+    assert_equal [ TREE[0], TREE[2] ], entries
+  end
+
+  def test_a_change_of_an_ignored_file_keeps_the_key
+    @runner.respond(LS_TREE, TREE.join("\0"))
+    key = BuildKey.key(PlanBuild.build_entries(HEAD_SHA, ".github/actions/release-build", IGNORE_PATHS, run: @runner), INPUTS)
     @runner.respond(LS_TREE, TREE.map { |entry| entry.sub("5555\tdocs", "9999\tdocs") }.join("\0"))
 
-    assert_equal key, PlanBuild.key(PlanBuild.build_entries(HEAD_SHA, GLOBS, run: @runner), INPUTS)
+    assert_equal key, BuildKey.key(PlanBuild.build_entries(HEAD_SHA, ".github/actions/release-build", IGNORE_PATHS, run: @runner), INPUTS)
   end
 
   def test_a_change_of_a_file_of_the_build_changes_the_key
     entries = [ TREE[0], TREE[3] ]
 
-    refute_equal PlanBuild.key(entries, INPUTS), PlanBuild.key([ TREE[0], TREE[3].sub("4444", "8888") ], INPUTS)
+    refute_equal BuildKey.key(entries, INPUTS), BuildKey.key([ TREE[0], TREE[3].sub("4444", "8888") ], INPUTS)
   end
 
   def test_a_change_of_the_inputs_changes_the_key
     entries = [ TREE[0] ]
 
-    refute_equal PlanBuild.key(entries, INPUTS), PlanBuild.key(entries, INPUTS.merge("files" => [ "app.bin", "app.elf" ]))
+    refute_equal BuildKey.key(entries, INPUTS), BuildKey.key(entries, INPUTS.merge("files" => [ "app.bin", "app.elf" ]))
   end
 
   def build_candidate?
@@ -97,13 +112,6 @@ class PlanBuildTest < Minitest::Test
     @runner.respond(ARTIFACTS, JSON.generate([ { "artifacts" => [ artifact ] } ]))
 
     refute build_candidate?
-  end
-
-  def test_release_pull_request_with_a_newer_commit_builds_nothing
-    @runner.respond(PULL, "f0e1d2")
-
-    refute build_candidate?
-    assert_empty @runner.calls_with(ARTIFACTS)
   end
 
   def test_build_action_with_an_action_yml_passes

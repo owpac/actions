@@ -15,13 +15,16 @@ The scripts serve 2 release workflows: `release-docker.yml` (an image) and `rele
 | [`scripts/release_pr.rb`](scripts/release_pr.rb) | `release-pr` | Finds the next version, writes `VERSION` and `CHANGELOG.md` on the branch `release`, and opens or updates its pull request. |
 | [`scripts/version_files.rb`](scripts/version_files.rb) | `release-pr` | Writes the version in the files of the input `version-files`. Each file must have exactly one match. |
 | [`scripts/merge_release_pr.rb`](scripts/merge_release_pr.rb) | `release-merge` | Merges the release pull request if it is CLEAN, not a draft, and on the head of `main`. |
-| [`scripts/find_version.rb`](scripts/find_version.rb) | `version` | Finds the mode of the run, the version, the release commit and its tree. `FILTER=false` keeps the mode `check` with no filter, for `release-files.yml`. |
+| [`scripts/find_version.rb`](scripts/find_version.rb) | `version` | Finds the mode of the run, the version, the release commit and the commit of the build of the image. `FILTER=false` keeps the mode `check` with no filter, for `release-files.yml`. |
+| [`scripts/ignore_rules.rb`](scripts/ignore_rules.rb) | `version` | Reads a list with the syntax of `.dockerignore` (`.dockerignore` and the input `ignore-paths`), with the rules of BuildKit. |
+| [`scripts/build_key.rb`](scripts/build_key.rb) | `version` | The key of the candidate, shared by the 2 workflows: the files that the build can read, except the files of `ignore-paths`. Also the decision to build the candidate in the release pull request. |
+| [`scripts/plan_image.rb`](scripts/plan_image.rb) | `version` (image) | Gives the key of the image. Then it decides the build of the release pull request: no build if the candidate of the key exists. |
 | [`scripts/plan_build.rb`](scripts/plan_build.rb) | `version` (files) | Gives the key of the files of the build, the name of the candidate, the matrix of the builds and the folder of the build action. Then it decides the build, with the filter of the pull requests. |
 | [`scripts/find_candidate.rb`](scripts/find_candidate.rb) | `version`, `release` (files) | Finds the candidate of a key: an artifact of a run of the branch `release` of the repository. |
 | [`scripts/check_files.rb`](scripts/check_files.rb) | `version`, `candidate`, `release` (files) | Reads the input `files`, joins the files of the builds, writes the manifest and the checksums file, then checks the candidate before the release. |
 | [`scripts/check_image_starts.rb`](scripts/check_image_starts.rb) | `build` | Starts the image and sends `GET /up` 2 times, 15 s apart. |
 | [`scripts/join_images.rb`](scripts/join_images.rb) | `merge` | Joins the images of the 2 platforms in one tag. |
-| [`scripts/promote_candidate.rb`](scripts/promote_candidate.rb) | `promote` | Gives the image of the release files to `IMAGE:<version>`: it keeps an earlier image, or copies the candidate. |
+| [`scripts/promote_candidate.rb`](scripts/promote_candidate.rb) | `promote` | Gives the image of the key of the release to `IMAGE:<version>`: it keeps an earlier image, or copies the candidate. |
 | [`scripts/publish_release.rb`](scripts/publish_release.rb) | `publish`, `release` (files) | Pushes the tag, then publishes the GitHub release with the notes of git-cliff: a draft release, the upload of the files (only for a release with files), then the publication. |
 | [`scripts/tag_latest.rb`](scripts/tag_latest.rb) | `latest` | Gives `IMAGE:latest` the digest of `IMAGE:<version>`, if the version is the newest release tag. It reads the tags with the API of GitHub: the job has no checkout of the project. |
 | [`scripts/delete_candidates.rb`](scripts/delete_candidates.rb) | `cleanup` | Deletes the candidates of the published versions. |
@@ -36,8 +39,12 @@ The scripts of [`runner/scripts`](../runner/scripts) (the workflow `runner-switc
 ```mermaid
 flowchart TD
   push["Push to main"] --> pr["release-pr: VERSION, CHANGELOG.md, branch release"]
-  pr --> cand["Run of the release pull request: build, start test, candidate tree-HASH"]
+  pr --> key{"version: a newer commit on the pull request, or a candidate key-KEY?"}
+  key -- yes --> keep["No build: the pull request keeps its candidate and its state"]
+  key -- no --> draft["draft (manual-test): convert the pull request to a draft"]
+  draft --> cand["build, start test, merge: candidate key-KEY"]
   cand --> merge{"release-merge: CLEAN, not a draft, on the head of main?"}
+  keep --> merge
   merge -- no --> wait["Next day"]
   merge -- yes --> main["Squash merge: the release commit on main"]
   main --> version["version: mode release"]
@@ -49,7 +56,11 @@ flowchart TD
   publish --> cleanup["cleanup: delete the published candidates"]
 ```
 
-A merge squashes the release pull request: the commit on `main` is new, but it has the same files. Thus a candidate has the hash of its files (`git rev-parse HEAD^{tree}`) in its tag and in the label `com.owpac.source-tree`, not the hash of a commit.
+A merge squashes the release pull request: the commit on `main` is new, but it has the same files. Thus a candidate has the key of its files in its tag and in the label `com.owpac.build-key`, not the hash of a commit.
+
+`plan_image.rb` gives the key (`build_key.rb`): a SHA-256 of the lines of `git ls-tree -r` for the files of the key, and of the input `context`. The files of the key are the files of the Docker context that `.dockerignore` keeps (or `Dockerfile.dockerignore`), except the files of `ignore-paths`. `VERSION`, `.github/workflows/release*.yml`, and `Dockerfile`, `.dockerignore` and `Dockerfile.dockerignore` of the context always stay in the key. The key reads the commit that the job `build` builds: the release commit for a push, and the merge of the pull request for a pull request.
+
+`ignore_rules.rb` reads the patterns with the rules of BuildKit (`moby/patternmatcher` and the walker of `tonistiigi/fsutil`). A test of 2026-11-30 compared its result with the files that BuildKit sends to a build, for 39 lists: the results were the same. The module does not read `[`, `]`, `\` and `^`: a list with one of these characters excludes nothing, and thus gives more builds, never an old file.
 
 ## The modes
 
@@ -59,7 +70,7 @@ A merge squashes the release pull request: the commit on `main` is new, but it h
 |-------|------|------|
 | Push to `main`, the version of `VERSION` has no complete release | `release` | `promote`, `build` and `merge` if necessary, `publish`, `latest`, `cleanup` |
 | Push to `main`, the version is released, or `VERSION` has `0.0.0` | `none` | none |
-| The release pull request (branch `release` of the repository) | `candidate` | `build`, `merge` (push to `CANDIDATE`) |
+| The release pull request (branch `release` of the repository) | `candidate` | `draft` (with `manual-test`), `build`, `merge` (push to `CANDIDATE`), only if no candidate of the key exists |
 | Another pull request that changes a file of the image | `check` | `build` (no push) |
 | Another pull request, or another event | `none` | none |
 
@@ -83,14 +94,14 @@ The release commit is the last commit that changed `VERSION` (`git log -1 -- VER
 
 ```mermaid
 flowchart TD
-  read{"Read the label com.owpac.source-tree of IMAGE:VERSION"}
-  read -- "same files as the release" --> ready["ready: keep the image, no copy and no build"]
-  read -- "other files" --> warn["warning: a release that did not complete"]
+  read{"Read the label com.owpac.build-key of IMAGE:VERSION"}
+  read -- "same key as the release" --> ready["ready: keep the image, no copy and no build"]
+  read -- "other key, or no label" --> warn["warning: a release that did not complete"]
   read -- "not found" --> first
   read -- "other error, 3 times" --> stop["The job fails: no job changes the image"]
   warn --> first{"IMAGE:latest exists?"}
   first -- "no: first release of the package" --> build["build and merge"]
-  first -- yes --> c{"The candidate tree-HASH exists?"}
+  first -- yes --> c{"The candidate key-KEY exists?"}
   c -- no --> build
   c -- yes --> copy{"Copy the candidate to IMAGE:VERSION"}
   copy -- done --> ready2["ready"]
@@ -107,11 +118,11 @@ flowchart TD
 
 | Tag | Who gives it | When |
 |-----|--------------|------|
-| `CANDIDATE:tree-<hash>` | the job `merge` of the release pull request | after the start test of the 2 platforms |
+| `CANDIDATE:key-<key>` | the job `merge` of the release pull request | after the start test of the 2 platforms |
 | `IMAGE:<version>` | the job `promote` (copy) or the job `merge` (fallback build) | before the job `publish` |
 | `IMAGE:latest` | the job `latest` | after a correct job `publish`, if the version is the newest release tag |
 
-The build pushes each platform by digest, with no tag. Then it pulls this exact image for the start test: the tested image is the pushed image. Each image has the labels `org.opencontainers.image.revision`, `org.opencontainers.image.version` and `com.owpac.source-tree`.
+The build pushes each platform by digest, with no tag. Then it pulls this exact image for the start test: the tested image is the pushed image. Each image has the labels `org.opencontainers.image.revision`, `org.opencontainers.image.version` and `com.owpac.build-key`. The revision of a candidate is the head of the branch `release` that built it: a later commit that keeps the key keeps this candidate.
 
 `CANDIDATE` is a separate package (`ghcr.io/<owner>/<repository>-candidate`): the job `cleanup` can never delete a release.
 
@@ -157,7 +168,9 @@ flowchart TD
 
 ### The key and the candidate
 
-`plan_build.rb` gives the key: a SHA-256 of the lines of `git ls-tree -r` for the files of the build, and of 4 inputs. The inputs are `files`, `checksums-file`, `build-action` and the names of `builds`. The files of the build are `VERSION`, `.github/workflows/release*.yml`, the folder of the build action, and the globs of `build-paths`.
+`plan_build.rb` gives the key (`build_key.rb`): a SHA-256 of the lines of `git ls-tree -r` for the files of the key, and of 4 inputs. The inputs are `files`, `checksums-file`, `build-action` and the names of `builds`. The files of the key are all the files of the repository, except the files of `ignore-paths`. `VERSION`, `.github/workflows/release*.yml` and the folder of the build action always stay in the key.
+
+The filter of the other pull requests uses other files: `VERSION`, `.github/workflows/release*.yml`, the folder of the build action, and the globs of `paths`.
 
 - A release pull request builds the head of the pull request, not its merge with `main`. The squash merge on `main` has the same files: the release commit has the same key.
 - The candidate is the artifact `release-files-<version>-<key>`. It has the folder `files/` and the file `manifest.sha256`, with the SHA-256 of each file.

@@ -6,8 +6,8 @@ class DeleteCandidatesTest < Minitest::Test
 
   PATH = "users/owpac/packages/container/example-candidate"
   CANDIDATE = "ghcr.io/owpac/example-candidate"
-  RELEASE_TREE = "84c255f97bd23bdd6f625e4a173459c4d968b382"
-  OLDER_RELEASE_TREE = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c"
+  RELEASE_KEY = "84c255f97bd23bdd6f625e4a173459c4d968b382"
+  OLDER_RELEASE_KEY = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c"
   PACKAGE_DELETE = [ "gh", "api", "-X", "DELETE", PATH ]
   OWNER_TYPE = [ "gh", "api", "users/owpac", "--jq", ".type" ]
   VERSIONS_LIST = [ "gh", "api", "--paginate", "--slurp", "#{PATH}/versions" ]
@@ -25,22 +25,22 @@ class DeleteCandidatesTest < Minitest::Test
   end
 
   # A candidate, and the response of the read of its index.
-  def candidate(id, day, hour, tree, minute: 0, children: [])
+  def candidate(id, day, hour, key, minute: 0, children: [], prefix: "key")
     respond_index("sha256:#{id}", children.map { |child| { "mediaType" => MANIFEST, "digest" => child.digest } })
-    version(id, day, hour, minute: minute, tags: [ "tree-#{tree}" ])
+    version(id, day, hour, minute: minute, tags: [ "#{prefix}-#{key}" ])
   end
 
   def respond_index(digest, manifests)
     @runner.respond([ *INSPECT, "#{CANDIDATE}@#{digest}" ], JSON.generate("mediaType" => INDEX, "manifests" => manifests))
   end
 
-  def release_tag(tree, day, hour)
-    DeleteCandidates::ReleaseTag.new(name: "2026.11.#{day}", tree: tree, committed_at: Time.utc(2026, 11, day, hour))
+  def release_tag(day, hour)
+    DeleteCandidates::ReleaseTag.new(name: "2026.11.#{day}", committed_at: Time.utc(2026, 11, day, hour))
   end
 
-  def delete_published_candidates(versions, release_tags = [ release_tag(RELEASE_TREE, 22, 20) ])
+  def delete_published_candidates(versions, release_tags = [ release_tag(22, 20) ])
     @output = standard_output do
-      @deleted = DeleteCandidates.delete_published_candidates(CANDIDATE, PATH, versions, release_tags, run: @runner)
+      @deleted = DeleteCandidates.delete_published_candidates(CANDIDATE, PATH, versions, release_tags, RELEASE_KEY, run: @runner)
     end
     @deleted
   end
@@ -56,7 +56,7 @@ class DeleteCandidatesTest < Minitest::Test
   def test_only_the_published_candidate_deletes_the_package
     its_platform = version(102, 22, 18, minute: 50)
     its_other_platform = version(103, 22, 18, minute: 40)
-    published = candidate(101, 22, 19, RELEASE_TREE, children: [ its_platform, its_other_platform ])
+    published = candidate(101, 22, 19, RELEASE_KEY, children: [ its_platform, its_other_platform ])
 
     deleted = delete_published_candidates([ published, its_platform, its_other_platform ])
 
@@ -66,7 +66,7 @@ class DeleteCandidatesTest < Minitest::Test
 
   def test_newer_candidate_of_the_next_release_stays
     its_platform = version(102, 22, 18, minute: 50)
-    published = candidate(101, 22, 19, RELEASE_TREE, children: [ its_platform ])
+    published = candidate(101, 22, 19, RELEASE_KEY, children: [ its_platform ])
     next_platform = version(202, 23, 9, minute: 50)
     next_candidate = candidate(201, 23, 10, "9f8e7d", children: [ next_platform ])
 
@@ -84,7 +84,7 @@ class DeleteCandidatesTest < Minitest::Test
   def test_candidate_that_a_newer_push_replaced_is_deleted
     replaced_platform = version(52, 22, 9, minute: 50)
     replaced = candidate(51, 22, 10, "aaa111", children: [ replaced_platform ])
-    published = candidate(101, 22, 19, RELEASE_TREE)
+    published = candidate(101, 22, 19, RELEASE_KEY)
     next_candidate = candidate(201, 23, 10, "9f8e7d")
 
     deleted = delete_published_candidates([ next_candidate, published, replaced, replaced_platform ])
@@ -95,7 +95,7 @@ class DeleteCandidatesTest < Minitest::Test
   def test_untagged_version_between_a_replaced_and_the_published_candidate_is_deleted
     replaced = candidate(51, 22, 10, "aaa111")
     platform_of_a_failed_build = version(60, 22, 12)
-    published = candidate(101, 22, 19, RELEASE_TREE)
+    published = candidate(101, 22, 19, RELEASE_KEY)
     next_candidate = candidate(201, 23, 10, "9f8e7d")
 
     deleted = delete_published_candidates([ next_candidate, published, platform_of_a_failed_build, replaced ])
@@ -104,7 +104,7 @@ class DeleteCandidatesTest < Minitest::Test
   end
 
   def test_old_child_of_a_newer_candidate_stays
-    published = candidate(101, 22, 19, RELEASE_TREE)
+    published = candidate(101, 22, 19, RELEASE_KEY)
     # A failed platform build of the next candidate that ran again 2 days later.
     old_platform = version(150, 21, 10)
     new_platform = version(202, 23, 9, minute: 50)
@@ -143,7 +143,7 @@ class DeleteCandidatesTest < Minitest::Test
   def test_published_candidate_stays_complete_if_only_an_image_with_no_tag_stays
     its_platform = version(102, 22, 18, minute: 50)
     platform_index = version(103, 22, 18, minute: 55)
-    published = candidate(101, 22, 19, RELEASE_TREE, children: [ its_platform ])
+    published = candidate(101, 22, 19, RELEASE_KEY, children: [ its_platform ])
     # A platform image of a build that did not complete, after the release commit.
     newer_platform = version(301, 22, 20, minute: 10)
 
@@ -153,28 +153,38 @@ class DeleteCandidatesTest < Minitest::Test
     assert_includes @output, "The package stays with no other candidate: the versions 101, 102 stay."
   end
 
-  def test_older_published_candidate_does_not_move_the_limit_back
+  def test_candidate_of_an_older_release_does_not_move_the_limit_back
     # A cleanup kept the candidate of 2026.11.20. 2026.11.22 built its image after the merge.
-    kept_candidate = candidate(11, 20, 19, OLDER_RELEASE_TREE)
+    kept_candidate = candidate(11, 20, 19, OLDER_RELEASE_KEY)
     replaced = candidate(51, 22, 10, "aaa111")
     head_of_the_merge = candidate(61, 22, 15, "bbb222")
     next_candidate = candidate(201, 23, 10, "9f8e7d")
-    release_tags = [ release_tag(OLDER_RELEASE_TREE, 20, 20), release_tag(RELEASE_TREE, 22, 20) ]
+    release_tags = [ release_tag(20, 20), release_tag(22, 20) ]
 
     deleted = delete_published_candidates([ next_candidate, head_of_the_merge, replaced, kept_candidate ], release_tags)
 
     assert_equal [ head_of_the_merge, replaced, kept_candidate ], deleted
   end
 
-  def test_candidate_after_the_release_commit_is_the_limit
+  def test_candidate_of_the_key_after_the_release_commit_is_the_limit
     # The job promote waited for the build of the head: the candidate comes after the merge.
     its_platform = version(102, 22, 20, minute: 5)
-    published = candidate(101, 22, 20, RELEASE_TREE, minute: 10, children: [ its_platform ])
+    published = candidate(101, 22, 20, RELEASE_KEY, minute: 10, children: [ its_platform ])
     next_candidate = candidate(201, 23, 10, "9f8e7d")
 
     deleted = delete_published_candidates([ next_candidate, published, its_platform ])
 
     assert_equal [ published, its_platform ], deleted
+  end
+
+  # The candidates of a version of owpac/actions before the key have the tag tree-<tree>.
+  def test_candidates_before_the_key_are_candidates_as_the_others
+    older = candidate(51, 22, 10, "aaa111", prefix: "tree")
+    newer = candidate(201, 23, 10, "bbb222", prefix: "tree")
+
+    deleted = delete_published_candidates([ newer, older ])
+
+    assert_equal [ older ], deleted
   end
 
   def test_versions_with_no_tag_up_to_the_limit_go_and_no_version_stays_for_them
@@ -198,11 +208,11 @@ class DeleteCandidatesTest < Minitest::Test
     assert_includes @output, "the versions 61 stay"
   end
 
-  def test_newest_candidate_of_all_the_releases_is_the_limit
-    older_published = candidate(11, 20, 19, OLDER_RELEASE_TREE)
-    published = candidate(101, 22, 19, RELEASE_TREE)
+  def test_candidates_of_the_release_and_of_an_older_release_are_deleted
+    older_published = candidate(11, 20, 19, OLDER_RELEASE_KEY)
+    published = candidate(101, 22, 19, RELEASE_KEY)
     next_candidate = candidate(201, 23, 10, "9f8e7d")
-    release_tags = [ release_tag(OLDER_RELEASE_TREE, 20, 20), release_tag(RELEASE_TREE, 22, 20) ]
+    release_tags = [ release_tag(20, 20), release_tag(22, 20) ]
 
     deleted = delete_published_candidates([ next_candidate, published, older_published ], release_tags)
 
@@ -213,7 +223,7 @@ class DeleteCandidatesTest < Minitest::Test
     @runner.fail(PACKAGE_DELETE, "gh: Forbidden (HTTP 403)")
     replaced = candidate(51, 22, 10, "aaa111")
     its_platform = version(102, 22, 18, minute: 50)
-    published = candidate(101, 22, 19, RELEASE_TREE, children: [ its_platform ])
+    published = candidate(101, 22, 19, RELEASE_KEY, children: [ its_platform ])
 
     deleted = delete_published_candidates([ published, its_platform, replaced ])
 
@@ -227,7 +237,7 @@ class DeleteCandidatesTest < Minitest::Test
     # A failed platform build of the published candidate that ran again 2 days later.
     old_platform = version(90, 20, 10)
     platform_index = version(103, 22, 18, minute: 30)
-    published = candidate(101, 22, 19, RELEASE_TREE, children: [ old_platform ])
+    published = candidate(101, 22, 19, RELEASE_KEY, children: [ old_platform ])
 
     deleted = delete_published_candidates([ published, platform_index, old_platform ])
 
@@ -239,11 +249,11 @@ class DeleteCandidatesTest < Minitest::Test
     [ "gh: Bad credentials (HTTP 401)", "gh: Package not found. (HTTP 404)" ].each do |stderr|
       @runner = FakeRunner.new
       @runner.fail(PACKAGE_DELETE, stderr)
-      published = candidate(101, 22, 19, RELEASE_TREE)
+      published = candidate(101, 22, 19, RELEASE_KEY)
 
       output = standard_output do
         assert_raises(Actions::CommandError) do
-          DeleteCandidates.delete_published_candidates(CANDIDATE, PATH, [ published ], [ release_tag(RELEASE_TREE, 22, 20) ], run: @runner)
+          DeleteCandidates.delete_published_candidates(CANDIDATE, PATH, [ published ], [ release_tag(22, 20) ], RELEASE_KEY, run: @runner)
         end
       end
       assert_equal [ PATH ], deleted_paths
@@ -253,7 +263,7 @@ class DeleteCandidatesTest < Minitest::Test
 
   def test_other_error_of_the_package_delete_stops_the_job
     @runner.fail(PACKAGE_DELETE, "gh: Server Error (HTTP 502)")
-    published = candidate(101, 22, 19, RELEASE_TREE)
+    published = candidate(101, 22, 19, RELEASE_KEY)
 
     error = assert_raises(Actions::CommandError) { delete_published_candidates([ published ]) }
     assert_includes error.message, "HTTP 502"
@@ -261,7 +271,7 @@ class DeleteCandidatesTest < Minitest::Test
   end
 
   def test_error_of_an_index_read_deletes_nothing
-    published = candidate(101, 22, 19, RELEASE_TREE)
+    published = candidate(101, 22, 19, RELEASE_KEY)
     next_candidate = candidate(201, 23, 10, "9f8e7d")
     @runner.fail([ *INSPECT, "#{CANDIDATE}@#{next_candidate.digest}" ], "ERROR: manifest unknown")
 
@@ -279,17 +289,17 @@ class DeleteCandidatesTest < Minitest::Test
   end
 
   def clean
-    @output = standard_output { @exit_code = DeleteCandidates.clean(CANDIDATE, run: @runner) }
+    @output = standard_output { @exit_code = DeleteCandidates.clean(CANDIDATE, RELEASE_KEY, run: @runner) }
     @exit_code
   end
 
   def test_clean_deletes_the_published_candidate
     @runner.respond(OWNER_TYPE, "User")
     @runner.respond(VERSIONS_LIST, <<~JSON)
-      [[{"id": 201, "name": "sha256:201", "created_at": "2026-11-23T10:00:00Z", "metadata": {"container": {"tags": ["tree-9f8e7d"]}}},
-        {"id": 101, "name": "sha256:101", "created_at": "2026-11-22T19:00:00Z", "metadata": {"container": {"tags": ["tree-#{RELEASE_TREE}"]}}}]]
+      [[{"id": 201, "name": "sha256:201", "created_at": "2026-11-23T10:00:00Z", "metadata": {"container": {"tags": ["key-9f8e7d"]}}},
+        {"id": 101, "name": "sha256:101", "created_at": "2026-11-22T19:00:00Z", "metadata": {"container": {"tags": ["key-#{RELEASE_KEY}"]}}}]]
     JSON
-    @runner.respond(TAG_LIST, "2026.11.1\t#{RELEASE_TREE}\t2026-11-22T20:00:00Z")
+    @runner.respond(TAG_LIST, "2026.11.1\t2026-11-22T20:00:00Z")
     @runner.respond(INSPECT, '{"manifests": []}')
 
     assert_equal 0, clean
@@ -314,21 +324,21 @@ class DeleteCandidatesTest < Minitest::Test
     assert_includes @output, "::error::No release tag"
   end
 
-  def test_release_tags_are_the_version_tags_with_their_trees
-    @runner.respond(TAG_LIST, "2026.11.1\t#{OLDER_RELEASE_TREE}\t2026-11-20T20:00:00+01:00\n" \
-                              "v1-test\t9f8e7d\t2026-11-21T10:00:00Z\n" \
-                              "2026.11.2\t#{RELEASE_TREE}\t2026-11-22T20:00:00Z")
+  def test_release_tags_are_the_version_tags_with_their_commit_dates
+    @runner.respond(TAG_LIST, "2026.11.1\t2026-11-20T20:00:00+01:00\n" \
+                              "v1-test\t2026-11-21T10:00:00Z\n" \
+                              "2026.11.2\t2026-11-22T20:00:00Z")
 
     expected = [
-      DeleteCandidates::ReleaseTag.new(name: "2026.11.1", tree: OLDER_RELEASE_TREE, committed_at: Time.utc(2026, 11, 20, 19)),
-      DeleteCandidates::ReleaseTag.new(name: "2026.11.2", tree: RELEASE_TREE, committed_at: Time.utc(2026, 11, 22, 20))
+      DeleteCandidates::ReleaseTag.new(name: "2026.11.1", committed_at: Time.utc(2026, 11, 20, 19)),
+      DeleteCandidates::ReleaseTag.new(name: "2026.11.2", committed_at: Time.utc(2026, 11, 22, 20))
     ]
     assert_equal expected, DeleteCandidates.release_tags(run: @runner)
     assert_equal [ TAG_LIST ], @runner.calls
   end
 
   def test_release_tag_with_no_commit_gives_a_warning
-    @runner.respond(TAG_LIST, "2026.11.1\t\t\n2026.11.2\t#{RELEASE_TREE}\t2026-11-22T20:00:00Z")
+    @runner.respond(TAG_LIST, "2026.11.1\t\n2026.11.2\t2026-11-22T20:00:00Z")
 
     @output = standard_output { @tags = DeleteCandidates.release_tags(run: @runner) }
 
@@ -337,18 +347,18 @@ class DeleteCandidatesTest < Minitest::Test
   end
 
   def test_no_release_tag_gives_no_tag
-    @runner.respond(TAG_LIST, "v1-test\t9f8e7d\t2026-11-21T10:00:00Z")
+    @runner.respond(TAG_LIST, "v1-test\t2026-11-21T10:00:00Z")
 
     assert_empty DeleteCandidates.release_tags(run: @runner)
   end
 
   def test_versions_of_all_the_pages_are_read
     pages = <<~JSON
-      [[{"id": 1, "name": "sha256:1", "created_at": "2026-11-20T10:00:00Z", "metadata": {"container": {"tags": ["tree-9f8e7d"]}}}],
+      [[{"id": 1, "name": "sha256:1", "created_at": "2026-11-20T10:00:00Z", "metadata": {"container": {"tags": ["key-9f8e7d"]}}}],
        [{"id": 2, "name": "sha256:2", "created_at": "2026-11-20T09:00:00Z", "metadata": {"container": {"tags": []}}}]]
     JSON
 
-    expected = [ version(1, 20, 10, tags: [ "tree-9f8e7d" ]), version(2, 20, 9) ]
+    expected = [ version(1, 20, 10, tags: [ "key-9f8e7d" ]), version(2, 20, 9) ]
     assert_equal expected, DeleteCandidates.parse_versions(pages)
   end
 

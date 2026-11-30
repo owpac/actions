@@ -13,18 +13,26 @@
 # does not start never gets a tag. With the input database postgres, the image starts with a
 # PostgreSQL service. With sqlite, the image starts with no service.
 #
-# A pull request builds the image only if it changes a file of the image or a file that only the
-# start reads: the list IMAGE_FILES of release/scripts/find_version.rb, and the input paths. The
-# release pull request always changes VERSION: it pushes its image as a candidate,
-# CANDIDATE:tree-<hash of the files>. The label com.owpac.source-tree of each image gives this
-# hash: git rev-parse <tag>^{tree} gives the same value for the files of the release.
+# Another pull request builds the image only if it changes a file of the image or a file that only
+# the start reads: the list IMAGE_FILES of release/scripts/find_version.rb, and the input paths.
+#
+# The key of the image (plan_image.rb) is a SHA-256 of the files of the Docker context that
+# .dockerignore keeps, except the files of the input ignore-paths. VERSION, the release workflows,
+# the Dockerfile and the ignore files of the context always stay in the key. A commit that changes
+# no file of the key, for example a change of the documentation, keeps the key.
+#
+# The release pull request builds the image only if no candidate of its key exists. It pushes the
+# image as a candidate, CANDIDATE:key-<key>. The label com.owpac.build-key of each image gives its
+# key. With manual-test, the job draft converts the pull request to a draft before each new build:
+# a person tests the candidate, then marks the pull request as ready for review. release-merge.yml
+# merges only a pull request that is not a draft.
 #
 # A push to main releases the version of VERSION if this version has no tag:
-#   1. The job promote copies the candidate of the same files to IMAGE:<version>, with the same
+#   1. The job promote copies the candidate of the same key to IMAGE:<version>, with the same
 #      digest and no build. If a build of the release pull request runs or waits, the job waits for
 #      its end first. If the copy is not possible (the first release of the package, no candidate,
 #      an error), the jobs build and merge make the image. If IMAGE:<version> already has the image
-#      of these files (an earlier run that failed later), the job keeps it: no copy and no build.
+#      of this key (an earlier run that failed later), the job keeps it: no copy and no build.
 #   2. The job publish tags this commit of main, creates a draft release, then publishes it.
 #      git-cliff writes the notes after the tag, from the commits between the previous release tag
 #      and this tag.
@@ -37,12 +45,17 @@
 # A push to main with a released version releases nothing. The packages of a private
 # repository stay private.
 #
+# A new pin of owpac/actions changes the release workflows of the project, and thus the key: the
+# release pull request builds a new candidate. The cleanup deletes the older candidates, also the
+# candidates CANDIDATE:tree-<hash> of the versions of owpac/actions before the key.
+#
 # A run of a push uses this workflow and the inputs of the pushed commit, but it builds the files
 # of the release commit (the commit that wrote VERSION). Thus a push to main can correct an input
 # or the commit of owpac/actions for a release that failed. A new run of the failed jobs keeps the
 # workflow of its run. The README of owpac/actions gives the procedures to recover a release.
 #
-# The job that calls this workflow gives the permissions contents: write and packages: write.
+# The job that calls this workflow gives the permissions contents: write, packages: write and
+# pull-requests: write.
 name: release-docker
 
 on:
@@ -66,6 +79,12 @@ on:
         description: More files of the image for the filter of the pull requests, one glob on each line.
         type: string
         default: ""
+      ignore-paths:
+        description: >-
+          Files of the Docker context that do not change the image, one pattern on each line, with the syntax of
+          .dockerignore and relative to the root of the repository. They are not in the key of the candidate.
+        type: string
+        default: ""
       context:
         description: The path of the Docker context.
         type: string
@@ -78,6 +97,12 @@ on:
         description: The runner of the build of linux/arm64.
         type: string
         default: ubuntu-24.04-arm
+      manual-test:
+        description: >-
+          Convert the release pull request to a draft before each new build, for a test of the candidate by a person.
+          Give the same value to release-pr.yml.
+        type: boolean
+        default: false
       check-only:
         description: Build and start the image with no push and no release, also in the release pull request. For the tests of owpac/actions.
         type: boolean
@@ -129,13 +154,21 @@ jobs:
   version:
     runs-on: ${{ inputs.runner-x64 }}
     timeout-minutes: 5
+    # packages: read finds the candidate of the key. pull-requests: read gives the head of the pull
+    # request.
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
     outputs:
       mode: ${{ steps.find.outputs.mode }}
       version: ${{ steps.find.outputs.version }}
       commit: ${{ steps.find.outputs.commit }}
-      tree: ${{ steps.find.outputs.tree }}
+      build-commit: ${{ steps.find.outputs.build-commit }}
       package: ${{ steps.find.outputs.package }}
       push: ${{ steps.find.outputs.push }}
+      key: ${{ steps.plan.outputs.key }}
+      build: ${{ steps.plan.outputs.build }}
     steps:
       # A push needs the history and the tags (fetch-depth 0). A pull request needs only its merge
       # commit and the 2 parents: the base branch and the head of the pull request. In an expression,
@@ -186,6 +219,29 @@ jobs:
           CHECK_ONLY: ${{ inputs.check-only }}
           PATHS: ${{ inputs.paths }}
         run: ruby .owpac-actions/release/scripts/find_version.rb
+      # The candidates of a private repository are private. The steps of the other jobs use the
+      # alias *login-ghcr, but an alias cannot get a condition.
+      - name: Log in to GHCR
+        if: steps.find.outputs.mode == 'candidate'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # The key has the files of the commit that the job build builds.
+      - name: Plan the image
+        id: plan
+        if: steps.find.outputs.mode != 'none'
+        env:
+          MODE: ${{ steps.find.outputs.mode }}
+          COMMIT: ${{ steps.find.outputs.build-commit }}
+          CONTEXT: ${{ inputs.context }}
+          IGNORE_PATHS: ${{ inputs.ignore-paths }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: ruby .owpac-actions/release/scripts/plan_image.rb
 
   promote:
     needs: version
@@ -217,17 +273,43 @@ jobs:
         id: copy
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          TREE: ${{ needs.version.outputs.tree }}
+          KEY: ${{ needs.version.outputs.key }}
         run: ruby .owpac-actions/release/scripts/promote_candidate.rb
 
-  # In a release, the build runs only after a correct job promote with no output ready. If promote
-  # fails, no job changes IMAGE:<version>.
+  # With manual-test, a new build converts the release pull request to a draft: the image of the
+  # new build needs a new test. GitHub refuses this conversion to GITHUB_TOKEN with contents: read,
+  # also with pull-requests: write (test of 2026-11-30). Thus a separate job, with no checkout,
+  # has contents: write.
+  draft:
+    needs: version
+    if: inputs.manual-test && needs.version.outputs.mode == 'candidate' && needs.version.outputs.build == 'true'
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Convert the release pull request to a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$(gh pr view "$NUMBER" --json isDraft --jq .isDraft)" = true ]; then
+            echo "The pull request #$NUMBER is already a draft."
+          else
+            gh pr ready --undo "$NUMBER"
+            echo "Converted the pull request #$NUMBER to a draft: test the image of the new build, then mark it as ready for review."
+          fi
+
+  # The job version decides the build of a pull request (its output build). With manual-test, the
+  # build of a candidate comes after the job draft. In a release, the build runs only after a
+  # correct job promote with no output ready. If promote fails, no job changes IMAGE:<version>.
   build:
-    needs: [version, promote]
+    needs: [version, promote, draft]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' && (
-        needs.version.outputs.mode == 'check' ||
-        needs.version.outputs.mode == 'candidate' ||
+        (needs.version.outputs.build == 'true' && (needs.draft.result == 'success' || needs.draft.result == 'skipped')) ||
         (needs.version.outputs.mode == 'release' && needs.promote.result == 'success' && needs.promote.outputs.ready != 'true')) }}
     strategy:
       matrix:
@@ -259,7 +341,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'push' && needs.version.outputs.commit || github.sha }}
+          ref: ${{ needs.version.outputs.build-commit }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR
@@ -269,9 +351,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      # In a release pull request, the revision label is the head of the branch release: the
-      # commit of main does not exist yet. The git tag of the release gives the commit of main, and
-      # com.owpac.source-tree gives the hash of the files of this commit.
+      # In a release pull request, the revision label is the head of the branch release that built
+      # the candidate: the commit of main does not exist yet. The git tag of the release gives the
+      # commit of main, and com.owpac.build-key gives the key of its files.
       # A pull request that only checks the image builds it in Docker. A release or a release pull
       # request pushes the image by digest, with no tag, then pulls this exact image for the start
       # test: the tested image is the pushed image. The job merge gives the tags only after the
@@ -288,7 +370,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ needs.version.outputs.commit }}
             org.opencontainers.image.version=${{ needs.version.outputs.version }}
-            com.owpac.source-tree=${{ needs.version.outputs.tree }}
+            com.owpac.build-key=${{ needs.version.outputs.key }}
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.arch }},mode=max
       - name: Build, and push by digest with no tag
@@ -364,7 +446,7 @@ jobs:
         env:
           MODE: ${{ needs.version.outputs.mode }}
           VERSION: ${{ needs.version.outputs.version }}
-          TREE: ${{ needs.version.outputs.tree }}
+          KEY: ${{ needs.version.outputs.key }}
           DIGESTS: ${{ runner.temp }}/digests
         run: ruby .owpac-actions/release/scripts/join_images.rb
 
@@ -426,7 +508,7 @@ jobs:
         run: ruby .owpac-actions/release/scripts/tag_latest.rb
 
   cleanup:
-    needs: publish
+    needs: [version, publish]
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
     # The lock of the candidates: the package does not change between the list of its versions and
     # its delete.
@@ -440,8 +522,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      # fetch-depth 0 also fetches the tags: the script reads the trees and the commit dates of the
-      # release tags.
+      # fetch-depth 0 also fetches the tags: the script reads the commit dates of the release tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -454,4 +535,5 @@ jobs:
       - name: Delete the candidates of the published versions
         env:
           GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.version.outputs.key }}
         run: ruby .owpac-actions/release/scripts/delete_candidates.rb

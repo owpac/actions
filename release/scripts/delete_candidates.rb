@@ -1,18 +1,19 @@
 # Delete the candidates of the published versions.
 #
-# The release pull request pushes a new candidate after each push to main: CANDIDATE:tree-<git
-# tree>. A release copies the candidate of its files to the package of the releases, with the same
-# digest. After this copy, the candidate is no longer necessary.
+# The release pull request pushes a new candidate after each change of its key:
+# CANDIDATE:key-<key>. A release copies the candidate of its key (KEY) to the package of the
+# releases, with the same digest. After this copy, the candidate is no longer necessary.
 #
 # A candidate is an index with a tag. Its children are the images of the 2 platforms and their
 # attestations: versions of the package with no tag. A build also pushes one index with no tag for
 # each platform: no candidate refers to this index.
 #
-# The limit of the cleanup is the date of the commit of the newest release tag. If the newest
-# published candidate (its tree is the tree of a release tag) is newer, the limit is the date of
-# this candidate. The script deletes each version up to the limit. It keeps the newer candidates (the candidates of the next release pull
-# request) and each child of these candidates, also an older child. It reads all the indexes before
-# the first delete.
+# The limit of the cleanup is the date of the commit of the newest release tag. If the published
+# candidate (the candidate of KEY) is newer, the limit is the date of this candidate. The script
+# deletes each version up to the limit. It keeps the newer candidates (the candidates of the next
+# release pull request) and each child of these candidates, also an older child. It reads all the
+# indexes before the first delete. An older candidate CANDIDATE:tree-<git tree> (a version of
+# owpac/actions before the key) is a candidate as the others.
 #
 # GitHub refuses to delete the last version of a package. Thus, if no version stays, the script
 # deletes the whole package, and the next candidate makes the package again (test of 2026-11-23).
@@ -27,12 +28,13 @@
 require "json"
 require "time"
 require_relative "actions"
+require_relative "promote_candidate"
 require_relative "release_tags"
 
 module DeleteCandidates
-  # The git format of a tag: its name, the tree and the commit date of its commit. A light tag
-  # gives %(tree), an annotated tag gives %(*tree).
-  TAG_FORMAT = "%(refname:strip=2)%09%(tree)%(*tree)%09%(committerdate:iso-strict)%(*committerdate:iso-strict)"
+  # The git format of a tag: its name and the commit date of its commit. A light tag gives
+  # %(committerdate), an annotated tag gives %(*committerdate).
+  TAG_FORMAT = "%(refname:strip=2)%09%(committerdate:iso-strict)%(*committerdate:iso-strict)"
   # The media types of an index: a child with one of these types has children too.
   INDEX_MEDIA_TYPES = [
     "application/vnd.oci.image.index.v1+json",
@@ -43,15 +45,15 @@ module DeleteCandidates
   # 2026-11-23).
   CONFIGURATION_ERROR = /HTTP 40[14]\b/
 
-  # A version of a container package on GitHub. A candidate is an index with the tag tree-<tree>.
+  # A version of a container package on GitHub. A candidate is an index with the tag key-<key>.
   # A platform image or an attestation has no tag.
   PackageVersion = Data.define(:id, :digest, :created_at, :tags) do
     def candidate?
       !tags.empty?
     end
   end
-  # A release tag YYYY.M.N, with the tree and the commit date of its commit.
-  ReleaseTag = Data.define(:name, :tree, :committed_at)
+  # A release tag YYYY.M.N, with the commit date of its commit.
+  ReleaseTag = Data.define(:name, :committed_at)
 
   module_function
 
@@ -60,33 +62,31 @@ module DeleteCandidates
   def release_tags(run:)
     lines = run.call([ "git", "for-each-ref", "--format=#{TAG_FORMAT}", "refs/tags" ]).lines(chomp: true)
     lines.filter_map do |line|
-      name, tree, committed_at = line.split("\t")
+      name, committed_at = line.split("\t")
       next unless ReleaseTags::PATTERN.match?(name)
 
-      if tree.to_s.empty? || committed_at.to_s.empty?
+      if committed_at.to_s.empty?
         Actions.warning("The tag #{name} does not point to a commit: the cleanup ignores it.")
         next
       end
-      ReleaseTag.new(name: name, tree: tree, committed_at: Time.iso8601(committed_at))
+      ReleaseTag.new(name: name, committed_at: Time.iso8601(committed_at))
     end
   end
 
-  # The newest candidate with the tree of a release, or nil.
-  def newest_published_candidate(versions, release_tags)
-    published_tags = release_tags.map { |tag| "tree-#{tag.tree}" }
-    versions.reject { |version| (version.tags & published_tags).empty? }.max_by(&:created_at)
+  # The candidate of the key of the release, or nil.
+  def published_candidate(versions, key)
+    versions.find { |version| version.tags.include?(PromoteCandidate.candidate_tag(key)) }
   end
 
   # The limit of the cleanup: the date of the commit of the newest release tag, or the date of the
-  # newest published candidate if this candidate is newer. The job promote can wait for the build of
-  # the head: the candidate then comes after the release commit. An older candidate that a cleanup
-  # kept does not move the limit back.
-  def cleanup_limit(versions, release_tags)
-    published_candidate = newest_published_candidate(versions, release_tags)
-    if published_candidate.nil?
-      Actions.log("No candidate has the files of a release: the limit is the commit of the newest release tag.")
+  # published candidate if this candidate is newer. The job promote can wait for the build of the
+  # head: the candidate then comes after the release commit.
+  def cleanup_limit(versions, release_tags, key)
+    candidate = published_candidate(versions, key)
+    if candidate.nil?
+      Actions.log("No candidate has the key #{key} of the release: the limit is the commit of the newest release tag.")
     end
-    [ release_tags.map(&:committed_at).max, published_candidate&.created_at ].compact.max
+    [ release_tags.map(&:committed_at).max, candidate&.created_at ].compact.max
   end
 
   # The digests of the children of the index digest in the package candidate (ghcr.io/<owner>/<name>),
@@ -138,10 +138,10 @@ module DeleteCandidates
   end
 
   # Deletes the published candidates of the package candidate (ghcr.io/<owner>/<name>), at path (the
-  # API path of the package). Returns the deleted versions, or all the versions if the script
-  # deleted the whole package.
-  def delete_published_candidates(candidate, path, versions, release_tags, run:)
-    limit = cleanup_limit(versions, release_tags)
+  # API path of the package). key is the key of the release. Returns the deleted versions, or all
+  # the versions if the script deleted the whole package.
+  def delete_published_candidates(candidate, path, versions, release_tags, key, run:)
+    limit = cleanup_limit(versions, release_tags, key)
     newer_candidates = versions.select { |version| version.candidate? && version.created_at > limit }
     kept_digests = newer_candidates.flat_map { |version| index_children(candidate, version.digest, run: run) }
     deleted_versions = versions_to_delete(versions, limit, kept_digests)
@@ -189,9 +189,9 @@ module DeleteCandidates
     "#{owners}/#{owner}/packages/container/#{name}"
   end
 
-  # Deletes the published candidates of the package candidate (ghcr.io/<owner>/<name>). Returns the
-  # exit code of the script.
-  def clean(candidate, run:)
+  # Deletes the published candidates of the package candidate (ghcr.io/<owner>/<name>), after the
+  # release of key. Returns the exit code of the script.
+  def clean(candidate, key, run:)
     owner = candidate.delete_prefix("ghcr.io/").split("/").first
     owner_type = run.call([ "gh", "api", "users/#{owner}", "--jq", ".type" ])
     path = package_path(candidate, owner_type: owner_type)
@@ -208,12 +208,12 @@ module DeleteCandidates
     tags = release_tags(run: run)
     return Actions.error("No release tag: the checkout of the job cleanup must fetch the tags.") if tags.empty?
 
-    delete_published_candidates(candidate, path, parse_versions(api_output), tags, run: run)
+    delete_published_candidates(candidate, path, parse_versions(api_output), tags, key, run: run)
     0
   end
 
   def main
-    clean(Actions.read_environment("CANDIDATE"), run: Actions.runner)
+    clean(Actions.read_environment("CANDIDATE"), Actions.read_environment("KEY"), run: Actions.runner)
   end
 end
 

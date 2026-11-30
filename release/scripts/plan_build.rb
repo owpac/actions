@@ -1,13 +1,14 @@
 # Plan the build of release-files.yml: the key of the files of the build, the name of the
 # candidate, the builds, and the decision to build.
 #
-# The key is the SHA-256 of 2 parts:
-#   - the lines of "git ls-tree -r" of COMMIT for the files of the build: VERSION, the release
-#     workflows, the folder of the build action and the globs of PATHS (build_globs);
-#   - the inputs that change the files: FILES, the names of BUILDS, CHECKSUMS_FILE and BUILD_ACTION.
-#     The runners of BUILDS are not in the key: a switch of the runners keeps the candidate.
-# A commit that changes no file of the build, for example a change of the documentation, keeps the
-# key: the release pull request keeps its candidate.
+# The key (build_key.rb) has all the files of the repository at COMMIT, except the files of
+# IGNORE_PATHS (the syntax of .dockerignore, relative to the root of the repository), and the
+# inputs that change the files: FILES, the names of BUILDS, CHECKSUMS_FILE and BUILD_ACTION. The
+# runners of BUILDS are not in the key: a switch of the runners keeps the candidate. VERSION, the
+# release workflows and the folder of the build action always stay in the key.
+#
+# The filter of the other pull requests uses the files of the build: VERSION, the release
+# workflows, the folder of the build action and the globs of PATHS (build_globs).
 #
 # BUILDS gives one build on each line: "<name> <runner>". With no line, one build "default" runs on
 # RUNNER_X64.
@@ -28,12 +29,13 @@
 # Outputs: key, artifact (the name of the candidate), builds (the matrix, in JSON), build (true or
 # false) and build-action (the folder of the build action, with no ./ at the start and no / at the
 # end).
-require "digest"
 require "json"
 require_relative "actions"
+require_relative "build_key"
 require_relative "check_files"
 require_relative "find_candidate"
 require_relative "find_version"
+require_relative "ignore_rules"
 
 module PlanBuild
   # A name of a build: it goes into the name of an artifact.
@@ -68,14 +70,19 @@ module PlanBuild
   # The folder of the build action, relative to the root of the repository, with no ./ at the start
   # and no / at the end.
   def build_action_folder(build_action)
-    folder = build_action.strip.delete_prefix("./").delete_suffix("/")
-    folder.empty? ? DEFAULT_BUILD_ACTION : folder
+    BuildKey.folder(build_action, default: DEFAULT_BUILD_ACTION)
   end
 
-  # The globs of the files of the build: FindVersion::BUILD_FILES, the folder of the build action,
-  # and the globs of the input build-paths.
+  # The globs of the files of the build that always stay in the key: FindVersion::BUILD_FILES and
+  # the folder of the build action.
+  def always_globs(build_action)
+    FindVersion::BUILD_FILES + [ "#{build_action_folder(build_action)}/**" ]
+  end
+
+  # The globs of the filter of the other pull requests: the files of always_globs, and the globs of
+  # the input paths.
   def build_globs(build_action, paths_text)
-    FindVersion::BUILD_FILES + [ "#{build_action_folder(build_action)}/**" ] + FindVersion.parse_globs(paths_text, input: "build-paths")
+    always_globs(build_action) + FindVersion.parse_globs(paths_text, input: "paths")
   end
 
   # The decision to build in another pull request (mode check): true if the pull request changes a
@@ -95,16 +102,10 @@ module PlanBuild
     JSON.generate("include" => builds.map { |build| { "name" => build.name, "runner" => build.runner } })
   end
 
-  # The lines of "git ls-tree -r -z" of commit for the files that match globs.
-  def build_entries(commit, globs, run:)
-    patterns = globs.map { |glob| FindVersion.glob_pattern(glob) }
-    entries = run.call([ "git", "ls-tree", "-r", "-z", "--full-tree", commit ]).split("\0")
-    entries.select { |entry| patterns.any? { |pattern| pattern.match?(entry.split("\t", 2).last) } }
-  end
-
-  # The key of the files of the build: the SHA-256 of the entries of git and of the inputs.
-  def key(entries, inputs)
-    Digest::SHA256.hexdigest("#{entries.join("\n")}\n#{JSON.generate(inputs)}")
+  # The entries of the key at commit: all the files, except the files of the input ignore-paths.
+  def build_entries(commit, build_action, ignore_paths, run:)
+    ignore = IgnoreRules.parse(ignore_paths, source: "The input ignore-paths")
+    BuildKey.entries(commit, always: always_globs(build_action), ignore: ignore, run: run)
   end
 
   # Raises ArgumentError if commit has no action.yml (or action.yaml) in the folder of the build
@@ -119,21 +120,13 @@ module PlanBuild
     raise ArgumentError, "The folder #{folder} of the input build-action has no action.yml at the commit #{commit}." unless found
   end
 
-  # The decision to build in a release pull request: false if a newer commit is on the pull request,
-  # or if a candidate of the key exists.
+  # The decision to build in a release pull request (BuildKey.build_candidate?). An error of the API
+  # of the artifacts stops the job.
   def build_candidate?(artifact, repository:, repository_id:, number:, head_sha:, run:)
-    current_head = run.call([ "gh", "api", "repos/#{repository}/pulls/#{number}", "--jq", ".head.sha" ])
-    if current_head != head_sha
-      Actions.log("The pull request has a newer commit (#{current_head}): the run of this commit builds the files.")
-      return false
+    BuildKey.build_candidate?(repository: repository, number: number, head_sha: head_sha, run: run) do
+      candidate = FindCandidate.find(artifact, repository: repository, repository_id: repository_id, run: run)
+      candidate && "#{artifact} of the run #{candidate.run_id}"
     end
-
-    candidate = FindCandidate.find(artifact, repository: repository, repository_id: repository_id, run: run)
-    return true if candidate.nil?
-
-    Actions.log("The candidate #{artifact} of the run #{candidate.run_id} has the files of this commit: no build.")
-    Actions.write_summary("The candidate `#{artifact}` of the run #{candidate.run_id} has the files of this commit: no build.")
-    false
   end
 
   def main
@@ -147,7 +140,7 @@ module PlanBuild
     globs = build_globs(build_action, ENV.fetch("PATHS", ""))
     inputs = { "files" => files, "builds" => builds.map(&:name), "checksums-file" => checksums_file, "build-action" => build_action }
     commit = Actions.read_environment("COMMIT")
-    build_key = key(build_entries(commit, globs, run: run), inputs)
+    build_key = BuildKey.key(build_entries(commit, build_action, ENV.fetch("IGNORE_PATHS", ""), run: run), inputs)
     artifact = FindCandidate.artifact_name(version, build_key)
 
     # In a pull request, COMMIT is the head of the pull request.

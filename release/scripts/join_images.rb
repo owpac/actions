@@ -2,9 +2,10 @@
 #
 # The jobs build push the image of each platform by digest, and give the digest as the name of an
 # empty file in DIGESTS. A release gets IMAGE:<version>: the job latest gives IMAGE:latest after
-# the job publish (tag_latest.rb). The release pull request gets its candidate,
-# CANDIDATE:tree-<tree>.
+# the job publish (tag_latest.rb). The release pull request gets its candidate, CANDIDATE:key-<key>.
+# The summary of the job gives the command to pull the candidate.
 require_relative "actions"
+require_relative "promote_candidate"
 
 module JoinImages
   PLATFORM_COUNT = 2
@@ -13,10 +14,10 @@ module JoinImages
 
   # The package that has the digests, and the tags of the joined image. Raises ArgumentError for
   # a mode that pushes no image.
-  def target_tags(mode, image:, candidate:, version:, tree:)
+  def target_tags(mode, image:, candidate:, version:, key:)
     case mode
     when "release" then [ image, [ "#{image}:#{version}" ] ]
-    when "candidate" then [ candidate, [ "#{candidate}:tree-#{tree}" ] ]
+    when "candidate" then [ candidate, [ "#{candidate}:#{PromoteCandidate.candidate_tag(key)}" ] ]
     else raise ArgumentError, "The mode #{mode.inspect} pushes no image"
     end
   end
@@ -40,12 +41,13 @@ module JoinImages
   end
 
   def main
+    mode = Actions.read_environment("MODE")
     package, tags = target_tags(
-      Actions.read_environment("MODE"),
+      mode,
       image: Actions.read_environment("IMAGE"),
       candidate: Actions.read_environment("CANDIDATE"),
       version: Actions.read_environment("VERSION"),
-      tree: Actions.read_environment("TREE")
+      key: Actions.read_environment("KEY")
     )
     digests = digests_in(Actions.read_environment("DIGESTS"))
     begin
@@ -56,7 +58,13 @@ module JoinImages
 
     Actions.log(Actions.run(command))
     Actions.log(Actions.run([ "docker", "buildx", "imagetools", "inspect", tags.first ]))
+    Actions.write_summary(summary(tags.first)) if mode == "candidate"
     0
+  end
+
+  # The summary of the candidate: the command to pull it, for a test by a person (manual-test).
+  def summary(reference)
+    "Pull the candidate: `docker pull #{reference}`"
   end
 end
 

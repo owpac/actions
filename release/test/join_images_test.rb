@@ -7,7 +7,7 @@ class JoinImagesTest < Minitest::Test
   CANDIDATE = "ghcr.io/owpac/example-candidate"
 
   def target_tags(mode)
-    JoinImages.target_tags(mode, image: IMAGE, candidate: CANDIDATE, version: "2026.11.2", tree: "9f8e7d")
+    JoinImages.target_tags(mode, image: IMAGE, candidate: CANDIDATE, version: "2026.11.2", key: "9f8e7d")
   end
 
   # latest comes after the job publish (tag_latest.rb).
@@ -15,8 +15,12 @@ class JoinImagesTest < Minitest::Test
     assert_equal [ IMAGE, [ "#{IMAGE}:2026.11.2" ] ], target_tags("release")
   end
 
-  def test_candidate_gets_the_hash_of_the_files
-    assert_equal [ CANDIDATE, [ "#{CANDIDATE}:tree-9f8e7d" ] ], target_tags("candidate")
+  def test_candidate_gets_the_key
+    assert_equal [ CANDIDATE, [ "#{CANDIDATE}:key-9f8e7d" ] ], target_tags("candidate")
+  end
+
+  def test_summary_gives_the_command_to_pull_the_candidate
+    assert_equal "Pull the candidate: `docker pull #{CANDIDATE}:key-9f8e7d`", JoinImages.summary("#{CANDIDATE}:key-9f8e7d")
   end
 
   def test_check_mode_pushes_no_image

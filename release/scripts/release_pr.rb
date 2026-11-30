@@ -20,8 +20,8 @@
 #
 # VERSION_FILES gives other files of the version (the input version-files, see version_files.rb):
 # the script writes the version in these files too, in the same commit. MANUAL_TEST=true opens the
-# pull request as a draft: a person tests the files of the candidate, then marks the pull request
-# as ready for review. A pull request that is already open keeps its state.
+# pull request as a draft: a person tests the candidate (the files or the image), then marks the
+# pull request as ready for review. A pull request that is already open keeps its state.
 #
 #   RELEASE_PR_DRY_RUN=1   print the version and the changelog, and change nothing
 require "time"
@@ -45,8 +45,8 @@ module ReleasePr
   TEXT
   MANUAL_TEST_HELP = <<~TEXT.strip
     This pull request releases %<version>s. The workflow release-pr updates it after each push to main, and each day.
-    Test the files of the candidate: the summary of the job candidate of the release workflow gives them. Then mark the pull request as ready for review.
-    Each new build of the files converts the pull request to a draft again. The workflow release-merge merges it each day at 19:00 UTC, if it is not a draft and if all the checks pass.
+    Test the candidate: the summary of the release workflow gives it. Then mark the pull request as ready for review.
+    Each new build of the candidate converts the pull request to a draft again. The workflow release-merge merges it each day at 19:00 UTC, if it is not a draft and if all the checks pass.
   TEXT
 
   module_function
