@@ -8,16 +8,10 @@
 #   check       each other pull request: the build checks the image or the files
 #
 # A project starts the workflow for each pull request, with no filter paths. In mode check, the
-# script compares the files of the pull request with the files of the build. If no file matches,
-# the mode is none: the workflow builds nothing. The release pull request always gives the mode
-# candidate.
-#
-# KIND gives the files of the build:
-#   docker      (the default) IMAGE_FILES and the globs of PATHS (one glob on each line)
-#   files       the files of release-files.yml: BUILD_FILES, the folder BUILD_ACTION of the build
-#               action of the project, and the globs of PATHS (the input build-paths)
-# CHECK_PULL_REQUESTS=false gives the mode none to each pull request in mode check: the project
-# builds its files only in the release pull request.
+# script compares the files of the pull request with IMAGE_FILES and the globs of PATHS (one glob
+# on each line). If no file matches, the mode is none: the workflow builds nothing. The release
+# pull request always gives the mode candidate. FILTER=false keeps the mode check with no filter:
+# release-files.yml filters the pull requests in plan_build.rb.
 #
 # CHECK_ONLY=true gives the mode check to each pull request, also the release pull request, and
 # the mode none to a push: the tests of owpac/actions push no image and release nothing. A push to
@@ -32,9 +26,8 @@ module FindVersion
   RELEASE_BRANCH = "release"
   MAIN_BRANCH = "main"
   # The files of the build of each release workflow: VERSION and the release workflows of the
-  # project. release-files.yml adds the folder of the build action.
+  # project. release-files.yml adds the folder of the build action (plan_build.rb).
   BUILD_FILES = [ "VERSION", ".github/workflows/release*.yml" ].freeze
-  DEFAULT_BUILD_ACTION = ".github/actions/release-build"
   # The files that change the image or its start, relative to the root of the repository:
   #   - the files that the Dockerfile reads before COPY . . (the build of the gems);
   #   - the files that only the start of the image reads: the production settings, and the schemas
@@ -134,28 +127,6 @@ module FindVersion
     globs
   end
 
-  # The folder of the build action of release-files.yml, relative to the root of the repository,
-  # with no ./ at the start and no / at the end.
-  def build_action_folder(build_action)
-    folder = build_action.strip.delete_prefix("./").delete_suffix("/")
-    folder.empty? ? DEFAULT_BUILD_ACTION : folder
-  end
-
-  # The globs of the files of the build of release-files.yml: BUILD_FILES, the folder of the build
-  # action, and the globs of the input build-paths.
-  def build_globs(build_action, paths_text)
-    BUILD_FILES + [ "#{build_action_folder(build_action)}/**" ] + parse_globs(paths_text, input: "build-paths")
-  end
-
-  # The globs of the files of the build for KIND (docker or files).
-  def globs_for(kind, paths_text:, build_action:)
-    case kind
-    when "docker" then IMAGE_FILES + parse_globs(paths_text)
-    when "files" then build_globs(build_action, paths_text)
-    else raise ArgumentError, "KIND must be docker or files, not #{kind.inspect}."
-    end
-  end
-
   # The kind of the event of the run: :main_push for a push to main, :pull_request, or :other.
   def event_kind(event, ref)
     return :main_push if event == "push" && ref == "refs/heads/#{MAIN_BRANCH}"
@@ -170,13 +141,11 @@ module FindVersion
     changed_files.select { |file| patterns.any? { |pattern| pattern.match?(file) } }
   end
 
-  # The mode none for a pull request in mode check if the project builds only in the release pull
-  # request (check_pull_requests false).
-  def skip_check(mode, check_pull_requests:)
-    return mode unless mode == "check" && !check_pull_requests
-
-    Actions.log("The input check-pull-requests is false: no build outside the release pull request.")
-    "none"
+  # The files that a pull request changes. The checkout of a pull request is its merge with the base
+  # branch: HEAD^1 is the base branch. --no-renames: a file that moves gives its old path and its
+  # new path.
+  def changed_files(run:)
+    run.call([ "git", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD" ]).lines(chomp: true)
   end
 
   # The mode of a pull request in mode check: "check" if it changes a file of the build, else
@@ -224,21 +193,14 @@ module FindVersion
       built_commit = commit
     else
       commit = Actions.read_environment("HEAD_SHA")
-      # check_only keeps the mode check: the tests of owpac/actions build in each pull request.
       mode = if check_only
         "check"
       else
-        pull_request_mode = find_pull_request_mode(Actions.read_environment("HEAD_REF"), Actions.read_environment("HEAD_REPOSITORY"), repository: repository)
-        skip_check(pull_request_mode, check_pull_requests: ENV["CHECK_PULL_REQUESTS"] != "false")
+        find_pull_request_mode(Actions.read_environment("HEAD_REF"), Actions.read_environment("HEAD_REPOSITORY"), repository: repository)
       end
       # The checkout of a pull request is its merge with the base branch: the build uses these
       # files, and HEAD^1 is the base branch.
-      if mode == "check"
-        # --no-renames: a file that moves gives its old path and its new path.
-        changed_files = run.call([ "git", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD" ]).lines(chomp: true)
-        globs = globs_for(ENV.fetch("KIND", "docker"), paths_text: ENV.fetch("PATHS", ""), build_action: ENV.fetch("BUILD_ACTION", ""))
-        mode = filter_check(changed_files, globs)
-      end
+      mode = filter_check(changed_files(run: run), IMAGE_FILES + parse_globs(ENV.fetch("PATHS", ""))) if mode == "check" && ENV["FILTER"] != "false"
       built_commit = "HEAD"
     end
     # The candidate has the hash of the files (git tree), not the hash of the commit: the squash

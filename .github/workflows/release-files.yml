@@ -110,6 +110,10 @@ permissions:
 # One release at a time: two runs must not read the same last tag. The pull requests have their
 # own group, so that they never cancel a release that waits.
 #
+# In another pull request, a new push cancels the check of the older commit: its builds can take
+# a long time. The release pull request and check-only (2 calls of test.yml in one run, in the
+# same group) never cancel a run.
+#
 # The release pull request uses the group release-candidates, with the job release: a lock on the
 # candidates. The job release waits for the build of the head of the release pull request, and its
 # cleanup never runs during a build. queue: max keeps each entry that waits (see
@@ -123,7 +127,9 @@ concurrency:
       !inputs.check-only && github.event_name == 'push' && 'main' ||
       !inputs.check-only && github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository && 'candidates' ||
       format('{0}-files', github.ref) }}
-  cancel-in-progress: false
+  cancel-in-progress: >-
+    ${{ !inputs.check-only && github.event_name == 'pull_request' &&
+      !(github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository) }}
   queue: ${{ !inputs.check-only && github.head_ref == 'release' && github.event.pull_request.head.repo.full_name == github.repository && 'max' || 'single' }}
 
 jobs:
@@ -145,10 +151,11 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       build-action: ${{ steps.plan.outputs.build-action }}
     steps:
-      # fetch-depth 0 also fetches the tags, and the head of a pull request.
+      # A push needs the history and the tags (fetch-depth 0). A pull request needs only its merge
+      # commit and the 2 parents: the base branch and the head of the pull request.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'push' && 0 || 2 }}
           persist-credentials: false
       # The scripts of the commit of this workflow. Do the checkout of the project first: a
       # checkout at the root of the workspace empties the folder.
@@ -182,10 +189,8 @@ jobs:
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CHECK_ONLY: ${{ inputs.check-only }}
-          CHECK_PULL_REQUESTS: ${{ inputs.check-pull-requests }}
-          KIND: files
-          PATHS: ${{ inputs.build-paths }}
-          BUILD_ACTION: ${{ inputs.build-action }}
+          # plan_build.rb filters the pull requests with the files of the build.
+          FILTER: "false"
         run: ruby .owpac-actions/release/scripts/find_version.rb
       - name: Plan the build
         id: plan
@@ -204,6 +209,8 @@ jobs:
           BUILD_ACTION: ${{ inputs.build-action }}
           PATHS: ${{ inputs.build-paths }}
           RUNNER_X64: ${{ inputs.runner-x64 }}
+          CHECK_ONLY: ${{ inputs.check-only }}
+          CHECK_PULL_REQUESTS: ${{ inputs.check-pull-requests }}
         run: ruby .owpac-actions/release/scripts/plan_build.rb
 
   # With manual-test, a new build converts the release pull request to a draft: the files of the

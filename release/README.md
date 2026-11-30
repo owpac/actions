@@ -15,8 +15,8 @@ The scripts serve 2 release workflows: `release-docker.yml` (an image) and `rele
 | [`scripts/release_pr.rb`](scripts/release_pr.rb) | `release-pr` | Finds the next version, writes `VERSION` and `CHANGELOG.md` on the branch `release`, and opens or updates its pull request. |
 | [`scripts/version_files.rb`](scripts/version_files.rb) | `release-pr` | Writes the version in the files of the input `version-files`. Each file must have exactly one match. |
 | [`scripts/merge_release_pr.rb`](scripts/merge_release_pr.rb) | `release-merge` | Merges the release pull request if it is CLEAN, not a draft, and on the head of `main`. |
-| [`scripts/find_version.rb`](scripts/find_version.rb) | `version` | Finds the mode of the run, the version, the release commit and its tree. `KIND=files` gives the files of the build of `release-files.yml`. |
-| [`scripts/plan_build.rb`](scripts/plan_build.rb) | `version` (files) | Gives the key of the files of the build, the name of the candidate, the matrix of the builds and the folder of the build action, then decides the build. |
+| [`scripts/find_version.rb`](scripts/find_version.rb) | `version` | Finds the mode of the run, the version, the release commit and its tree. `FILTER=false` keeps the mode `check` with no filter, for `release-files.yml`. |
+| [`scripts/plan_build.rb`](scripts/plan_build.rb) | `version` (files) | Gives the key of the files of the build, the name of the candidate, the matrix of the builds and the folder of the build action. Then it decides the build, with the filter of the pull requests. |
 | [`scripts/find_candidate.rb`](scripts/find_candidate.rb) | `version`, `release` (files) | Finds the candidate of a key: an artifact of a run of the branch `release` of the repository. |
 | [`scripts/check_files.rb`](scripts/check_files.rb) | `version`, `candidate`, `release` (files) | Reads the input `files`, joins the files of the builds, writes the manifest and the checksums file, then checks the candidate before the release. |
 | [`scripts/check_image_starts.rb`](scripts/check_image_starts.rb) | `build` | Starts the image and sends `GET /up` 2 times, 15 s apart. |
@@ -144,16 +144,16 @@ flowchart TD
 
 ### The modes
 
-`find_version.rb` with `KIND=files` gives the same modes as for `release-docker.yml`. The jobs change:
+`find_version.rb` with `FILTER=false` gives the same modes as for `release-docker.yml`, but a pull request keeps the mode `check`. `plan_build.rb` then filters it: the output `build` is `true` only if the pull request changes a file of the build. The jobs change:
 
 | Mode | Jobs |
 |------|------|
 | `release` | `release`: find the candidate, publish the files, delete the candidates |
 | `candidate` | `draft` (with `manual-test`), `build` and `candidate` (upload), only if no candidate of the key exists |
-| `check` | `build` and `candidate` (no upload) |
+| `check` | `build` and `candidate` (no upload), only if the pull request changes a file of the build |
 | `none` | none |
 
-`check-pull-requests: false` gives the mode `none` to the other pull requests. `check-only` keeps the mode `check` for the tests of owpac/actions.
+`check-pull-requests: false` gives `build: false` to the other pull requests. `check-only` keeps the filter and ignores `check-pull-requests`, for the tests of owpac/actions.
 
 ### The key and the candidate
 
@@ -170,7 +170,7 @@ flowchart TD
 |-------|------|--------|
 | `release-main` | each push to `main` | One release at a time. |
 | `release-candidates` (`queue: max`) | the release pull request, and the job `release` | `release` waits for the build of the head of the pull request. The cleanup never runs during a build. |
-| `release-<ref>-files` | each other pull request | The pull requests never cancel a release. |
+| `release-<ref>-files` | each other pull request | The pull requests never cancel a release. A new push cancels the check of the older commit, except with `check-only`. |
 
 ## The changelog and the notes
 

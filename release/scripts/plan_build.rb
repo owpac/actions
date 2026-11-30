@@ -3,7 +3,7 @@
 #
 # The key is the SHA-256 of 2 parts:
 #   - the lines of "git ls-tree -r" of COMMIT for the files of the build: VERSION, the release
-#     workflows, the folder of the build action and the globs of PATHS (FindVersion.build_globs);
+#     workflows, the folder of the build action and the globs of PATHS (build_globs);
 #   - the inputs that change the files: FILES, the names of BUILDS, CHECKSUMS_FILE and BUILD_ACTION.
 #     The runners of BUILDS are not in the key: a switch of the runners keeps the candidate.
 # A commit that changes no file of the build, for example a change of the documentation, keeps the
@@ -12,8 +12,11 @@
 # BUILDS gives one build on each line: "<name> <runner>". With no line, one build "default" runs on
 # RUNNER_X64.
 #
-# MODE (the output of find_version.rb) decides the build:
-#   check       build, with no upload
+# MODE (the output of find_version.rb, with FILTER=false) decides the build:
+#   check       build, with no upload, if the pull request changes a file of the build. With
+#               CHECK_PULL_REQUESTS=false, no build: the project builds its files only in the
+#               release pull request. CHECK_ONLY=true (the tests of owpac/actions) keeps the filter
+#               and ignores CHECK_PULL_REQUESTS.
 #   candidate   build, if the head of the pull request is still HEAD_SHA and if no candidate of the
 #               key exists. With manual-test, the job draft of release-files.yml then converts the
 #               pull request to a draft.
@@ -36,6 +39,7 @@ module PlanBuild
   # A name of a build: it goes into the name of an artifact.
   BUILD_NAME = /\A[A-Za-z0-9_-][A-Za-z0-9._-]*\z/
   DEFAULT_BUILD = "default"
+  DEFAULT_BUILD_ACTION = ".github/actions/release-build"
 
   # A build of the matrix: its name and its runner.
   Build = Data.define(:name, :runner)
@@ -59,6 +63,31 @@ module PlanBuild
     raise ArgumentError, "The input builds gives the build #{duplicates.join(", ")} more than one time." unless duplicates.empty?
 
     builds
+  end
+
+  # The folder of the build action, relative to the root of the repository, with no ./ at the start
+  # and no / at the end.
+  def build_action_folder(build_action)
+    folder = build_action.strip.delete_prefix("./").delete_suffix("/")
+    folder.empty? ? DEFAULT_BUILD_ACTION : folder
+  end
+
+  # The globs of the files of the build: FindVersion::BUILD_FILES, the folder of the build action,
+  # and the globs of the input build-paths.
+  def build_globs(build_action, paths_text)
+    FindVersion::BUILD_FILES + [ "#{build_action_folder(build_action)}/**" ] + FindVersion.parse_globs(paths_text, input: "build-paths")
+  end
+
+  # The decision to build in another pull request (mode check): true if the pull request changes a
+  # file of the build. With check_pull_requests false, the project builds only in the release pull
+  # request. check_only keeps the build for the tests of owpac/actions.
+  def build_check?(changed_files, globs, check_only:, check_pull_requests:)
+    unless check_only || check_pull_requests
+      Actions.log("The input check-pull-requests is false: no build outside the release pull request.")
+      return false
+    end
+
+    FindVersion.filter_check(changed_files, globs) == "check"
   end
 
   # The matrix of the job build, in JSON.
@@ -114,8 +143,8 @@ module PlanBuild
     checksums_file = ENV.fetch("CHECKSUMS_FILE", "").strip
     files = CheckFiles.parse_files(Actions.read_environment("FILES"), checksums_file: checksums_file)
     builds = parse_builds(ENV.fetch("BUILDS", ""), default_runner: Actions.read_environment("RUNNER_X64"))
-    build_action = FindVersion.build_action_folder(ENV.fetch("BUILD_ACTION", ""))
-    globs = FindVersion.build_globs(build_action, ENV.fetch("PATHS", ""))
+    build_action = build_action_folder(ENV.fetch("BUILD_ACTION", ""))
+    globs = build_globs(build_action, ENV.fetch("PATHS", ""))
     inputs = { "files" => files, "builds" => builds.map(&:name), "checksums-file" => checksums_file, "build-action" => build_action }
     commit = Actions.read_environment("COMMIT")
     build_key = key(build_entries(commit, globs, run: run), inputs)
@@ -123,7 +152,11 @@ module PlanBuild
 
     # In a pull request, COMMIT is the head of the pull request.
     build = case mode
-    when "check" then true
+    when "check"
+      build_check?(
+        FindVersion.changed_files(run: run), globs,
+        check_only: ENV["CHECK_ONLY"] == "true", check_pull_requests: ENV["CHECK_PULL_REQUESTS"] != "false"
+      )
     when "candidate"
       build_candidate?(
         artifact,

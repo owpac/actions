@@ -153,47 +153,4 @@ class FindVersionTest < Minitest::Test
       assert_equal expected_target, target, "mode #{mode}"
     end
   end
-
-  def test_files_of_the_build_of_release_files
-    globs = FindVersion.build_globs(".github/actions/release-build", "firmware/**\n")
-
-    assert_equal [ "VERSION", ".github/workflows/release*.yml", ".github/actions/release-build/**", "firmware/**" ], globs
-  end
-
-  def test_folder_of_the_build_action_has_no_dot_and_no_slash
-    assert_equal "release/test/fixtures/files", FindVersion.build_action_folder("./release/test/fixtures/files/")
-    assert_equal ".github/actions/release-build", FindVersion.build_action_folder("")
-  end
-
-  def test_pull_request_that_changes_the_build_action_builds_the_files
-    globs = FindVersion.globs_for("files", paths_text: "", build_action: ".github/actions/release-build")
-    standard_output { @mode = FindVersion.filter_check([ ".github/actions/release-build/action.yml" ], globs) }
-
-    assert_equal "check", @mode
-  end
-
-  def test_pull_request_that_changes_the_dockerfile_builds_no_files
-    globs = FindVersion.globs_for("files", paths_text: "firmware/**", build_action: "")
-    standard_output { @mode = FindVersion.filter_check([ "Dockerfile" ], globs) }
-
-    assert_equal "none", @mode
-  end
-
-  def test_kind_must_be_docker_or_files
-    assert_raises(ArgumentError) { FindVersion.globs_for("image", paths_text: "", build_action: "") }
-  end
-
-  def test_project_that_builds_only_in_the_release_pull_request_skips_the_check
-    standard_output { @mode = FindVersion.skip_check("check", check_pull_requests: false) }
-
-    assert_equal "none", @mode
-  end
-
-  def test_project_that_builds_in_each_pull_request_keeps_the_check
-    assert_equal "check", FindVersion.skip_check("check", check_pull_requests: true)
-  end
-
-  def test_release_pull_request_keeps_its_candidate
-    assert_equal "candidate", FindVersion.skip_check("candidate", check_pull_requests: false)
-  end
 end

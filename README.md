@@ -290,7 +290,7 @@ The key is a SHA-256 of 2 parts: the files of the build at the commit, and 4 inp
 
 A commit that changes no file of the build keeps the key: the release pull request keeps its candidate and its state. A commit that changes a file of the build gives a new key, and thus a new build. The runners of `builds` are not in the key: a switch of the runners keeps the candidate.
 
-The same files give the filter of the other pull requests. Another pull request builds the files, with no upload, only if it changes a file of the build. With `check-pull-requests: false`, the files build only in the release pull request.
+The same files give the filter of the other pull requests. Another pull request builds the files, with no upload, only if it changes a file of the build. A new push to this pull request cancels the check of the older commit. With `check-pull-requests: false`, the files build only in the release pull request.
 
 ### Test the files before the merge
 

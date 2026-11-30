@@ -18,7 +18,7 @@ class PlanBuildTest < Minitest::Test
     "100755 blob 4444\tfirmware/src/main.rs",
     "100644 blob 5555\tdocs/guide.md"
   ].freeze
-  GLOBS = FindVersion.build_globs(".github/actions/release-build", "firmware/**")
+  GLOBS = PlanBuild.build_globs(".github/actions/release-build", "firmware/**")
   INPUTS = { "files" => [ "app.bin" ], "builds" => [ "default" ], "checksums-file" => "", "build-action" => ".github/actions/release-build" }.freeze
 
   def setup
@@ -123,5 +123,40 @@ class PlanBuildTest < Minitest::Test
 
     error = assert_raises(ArgumentError) { PlanBuild.check_build_action(HEAD_SHA, "build", run: @runner) }
     assert_includes error.message, "The folder build of the input build-action has no action.yml"
+  end
+
+  def test_files_of_the_build
+    globs = PlanBuild.build_globs(".github/actions/release-build", "firmware/**\n")
+
+    assert_equal [ "VERSION", ".github/workflows/release*.yml", ".github/actions/release-build/**", "firmware/**" ], globs
+  end
+
+  def test_folder_of_the_build_action_has_no_dot_and_no_slash
+    assert_equal "release/test/fixtures/files", PlanBuild.build_action_folder("./release/test/fixtures/files/")
+    assert_equal ".github/actions/release-build", PlanBuild.build_action_folder("")
+  end
+
+  def build_check?(changed_files, check_only: false, check_pull_requests: true)
+    standard_output do
+      @build = PlanBuild.build_check?(changed_files, GLOBS, check_only: check_only, check_pull_requests: check_pull_requests)
+    end
+    @build
+  end
+
+  def test_pull_request_that_changes_the_build_action_builds_the_files
+    assert build_check?([ ".github/actions/release-build/action.yml" ])
+  end
+
+  def test_pull_request_that_changes_no_file_of_the_build_builds_nothing
+    refute build_check?([ "Dockerfile", "docs/guide.md" ])
+  end
+
+  def test_project_that_builds_only_in_the_release_pull_request_skips_the_check
+    refute build_check?([ "firmware/src/main.rs" ], check_pull_requests: false)
+  end
+
+  def test_check_only_keeps_the_filter_and_builds
+    assert build_check?([ "firmware/src/main.rs" ], check_only: true, check_pull_requests: false)
+    refute build_check?([ "docs/guide.md" ], check_only: true, check_pull_requests: false)
   end
 end
