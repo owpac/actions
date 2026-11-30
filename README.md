@@ -409,6 +409,8 @@ A pull request builds the image only if it changes one of these files, relative 
 
 The input `paths` adds more globs. A glob uses a part of the syntax of the filter `paths` of GitHub: `*` gives each character except `/`, `**` gives each character, and `?` gives one character except `/`. The filter reads `!` and `[` as text, and gives a warning. The release pull request always builds its candidate.
 
+A new push to another pull request cancels the check of the older commit, except with `check-only`.
+
 The workflow builds or releases only for a push to `main` and for a pull request. Another event gives no build.
 
 The list `IMAGE_FILES` of [`find_version.rb`](release/scripts/find_version.rb) gives the default files.
@@ -443,7 +445,7 @@ A release can stop before its end, for example if the start test of a build fail
 The jobs of a release can run again with no risk:
 
 - `promote` keeps an image `<version>` that has the files of the release: its digest does not change.
-- `publish` keeps a tag or a release that exists.
+- `publish` keeps a tag, a draft release or a release that exists. It publishes a draft again.
 - `latest` moves `latest` only after a correct `publish`. If a newer release tag exists, `latest` does not change.
 - `release` of `release-files.yml` keeps a tag, a draft release or a release that exists. It uploads the files to a draft again, then publishes it.
 
@@ -472,12 +474,14 @@ The job `publish` pushed the tag, then the creation of the GitHub release failed
 
 ### The tag exists, with a draft GitHub release
 
-The job `release` of `release-files.yml` created the draft release, then the upload or the publication failed. The users do not see a draft release. Do not delete the tag or the draft.
+The job `publish` of `release-docker.yml` or the job `release` of `release-files.yml` created the draft release, then the publication failed. With `release-files.yml`, the upload of the files can also fail. The users do not see a draft release. Do not delete the tag or the draft.
 
-1. Read the log of the job `release`.
-2. Run the failed jobs again, or push a correction to `main`. The run keeps the tag and the draft, uploads the files again, then publishes the release.
+1. Read the log of the failed job.
+2. Run the failed jobs again, or push a correction to `main`. The run keeps the tag and the draft, uploads the files again (only for a release with files), then publishes the release.
 
-The candidate stays until the release is published. Do not change an input of the key in the correction: the run then finds no candidate.
+The draft keeps the notes of the run that created it: the new run does not write them again.
+
+With `release-files.yml`, the candidate stays until the release is published. Do not change an input of the key in the correction: the run then finds no candidate.
 
 ### A release of files with no candidate
 

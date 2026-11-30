@@ -22,7 +22,7 @@ The scripts serve 2 release workflows: `release-docker.yml` (an image) and `rele
 | [`scripts/check_image_starts.rb`](scripts/check_image_starts.rb) | `build` | Starts the image and sends `GET /up` 2 times, 15 s apart. |
 | [`scripts/join_images.rb`](scripts/join_images.rb) | `merge` | Joins the images of the 2 platforms in one tag. |
 | [`scripts/promote_candidate.rb`](scripts/promote_candidate.rb) | `promote` | Gives the image of the release files to `IMAGE:<version>`: it keeps an earlier image, or copies the candidate. |
-| [`scripts/publish_release.rb`](scripts/publish_release.rb) | `publish`, `release` (files) | Pushes the tag, then publishes the GitHub release with the notes of git-cliff. With files: a draft release, the upload of the files, then the publication. |
+| [`scripts/publish_release.rb`](scripts/publish_release.rb) | `publish`, `release` (files) | Pushes the tag, then publishes the GitHub release with the notes of git-cliff: a draft release, the upload of the files (only for a release with files), then the publication. |
 | [`scripts/tag_latest.rb`](scripts/tag_latest.rb) | `latest` | Gives `IMAGE:latest` the digest of `IMAGE:<version>`, if the version is the newest release tag. It reads the tags with the API of GitHub: the job has no checkout of the project. |
 | [`scripts/delete_candidates.rb`](scripts/delete_candidates.rb) | `cleanup` | Deletes the candidates of the published versions. |
 | [`scripts/delete_artifacts.rb`](scripts/delete_artifacts.rb) | `release` (files) | Deletes the candidates of the published version and of the older versions. |
@@ -63,7 +63,7 @@ A merge squashes the release pull request: the commit on `main` is new, but it h
 | Another pull request that changes a file of the image | `check` | `build` (no push) |
 | Another pull request, or another event | `none` | none |
 
-A release is complete when the GitHub release exists, because the job `publish` creates it last. Thus, for a push to `main`:
+A release is complete when the GitHub release is published, because the job `publish` publishes it last. The GitHub release starts as a draft, and the API gives HTTP 404 for a draft release. Thus, for a push to `main`:
 
 ```mermaid
 flowchart TD
@@ -72,7 +72,7 @@ flowchart TD
   tag -- no --> rel1["release"]
   tag -- yes --> same{"The tag is on the release commit?"}
   same -- no --> none2["none"]
-  same -- yes --> gh{"The GitHub release exists?"}
+  same -- yes --> gh{"The GitHub release is published?"}
   gh -- no --> rel2["release: complete it"]
   gh -- yes --> none3["none"]
 ```
@@ -121,7 +121,7 @@ The build pushes each platform by digest, with no tag. Then it pulls this exact 
 |-------|------|--------|
 | `release-main` | each push to `main` | One release at a time: two runs never read the same last tag. |
 | `release-candidates` (`queue: max`) | the release pull request, and the jobs `promote` and `cleanup` | `promote` waits for the build of the head of the pull request. `cleanup` never deletes the package during a build. |
-| `release-<ref>-<database>` | each other pull request | The pull requests never cancel a release. |
+| `release-<ref>-<database>` | each other pull request | The pull requests never cancel a release. A new push cancels the check of the older commit, except with `check-only`. |
 
 ## release-files.yml
 

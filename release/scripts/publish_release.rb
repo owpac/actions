@@ -9,10 +9,11 @@
 # CHANGELOG.md does not have it. If git-cliff gives no section for the version, the notes use the
 # section of CHANGELOG.md of the release commit (COMMIT): the checkout can be a newer commit of main.
 #
-# The script can run again: it keeps a tag or a release that exists. A release with files starts as
-# a draft: the script uploads the files, then publishes the release. A new run keeps a draft that
-# an earlier run made, uploads the files again, then publishes it. REPOSITORY, PROJECT_NAME and
-# FIRST_RELEASE_AFTER_SHA give the configuration of git-cliff (cliff.rb).
+# The script can run again: it keeps a tag or a release that exists. Each release starts as a
+# draft: the script uploads the files of the release (if it has files), then publishes the release.
+# A new run keeps a draft that an earlier run made, uploads the files again, then publishes it.
+# REPOSITORY, PROJECT_NAME and FIRST_RELEASE_AFTER_SHA give the configuration of git-cliff
+# (cliff.rb).
 require_relative "actions"
 require_relative "check_files"
 require_relative "cliff"
@@ -92,20 +93,6 @@ module PublishRelease
     Actions.log("Tagged #{version}.")
   end
 
-  # Publishes the GitHub release of the version, if the release is new. With paths, the release
-  # gets these files (publish_with_files).
-  def publish(version, notes, run:, paths: [])
-    return publish_with_files(version, notes, paths, run: run) unless paths.empty?
-
-    begin
-      run.call([ "gh", "release", "view", version ])
-      Actions.log("The release #{version} exists.")
-    rescue Actions::CommandError
-      run.call([ "gh", "release", "create", version, "--verify-tag", "--title", version, "--notes", notes ])
-      Actions.log("Published the release #{version}.")
-    end
-  end
-
   # The state of the GitHub release of the version: :missing, :draft or :published. Raises
   # Actions::CommandError if GitHub cannot read the release.
   def release_state(version, run:)
@@ -117,10 +104,11 @@ module PublishRelease
     :missing
   end
 
-  # Publishes the release of the version with the files of paths: a draft release first, then the
-  # upload of the files, then the publication. Thus the published release always has all its files.
-  # A published release stays as it is. A draft of an earlier run keeps its notes.
-  def publish_with_files(version, notes, paths, run:)
+  # Publishes the GitHub release of the version, with the files of paths: a draft release first,
+  # then the upload of the files (if paths is not empty), then the publication. Thus the published
+  # release always has all its files. A published release stays as it is. A draft of an earlier
+  # run keeps its notes.
+  def publish(version, notes, run:, paths: [])
     case release_state(version, run: run)
     when :published
       Actions.log("The release #{version} exists.")
@@ -129,11 +117,14 @@ module PublishRelease
       run.call([ "gh", "release", "create", version, "--draft", "--verify-tag", "--title", version, "--notes", notes ])
       Actions.log("Created the draft release #{version}.")
     else
-      Actions.log("The draft release #{version} exists: the script uploads the files again, then publishes it.")
+      Actions.log("The draft release #{version} of an earlier run exists: the script completes it.")
     end
-    run.call([ "gh", "release", "upload", version, *paths, "--clobber" ])
+    unless paths.empty?
+      run.call([ "gh", "release", "upload", version, *paths, "--clobber" ])
+      Actions.log("Uploaded #{paths.size} files to the draft release #{version}.")
+    end
     run.call([ "gh", "release", "edit", version, "--draft=false" ])
-    Actions.log("Published the release #{version} with #{paths.size} files.")
+    Actions.log("Published the release #{version}.")
   end
 
   # The changes that git-cliff writes from the git history, for the commits of range, with the
