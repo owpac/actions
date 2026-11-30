@@ -113,6 +113,11 @@ class IgnoreRulesTest < Minitest::Test
     assert_includes @output, "The line \"!\" has no pattern."
   end
 
+  def test_list_that_is_not_utf_8_gives_a_warning_and_excludes_nothing
+    assert_equal FILES, kept("docs\ncaf\xE9.md\n".dup.force_encoding(Encoding::BINARY))
+    assert_includes @output, "::warning::.dockerignore: The list has bytes that are not UTF-8."
+  end
+
   def test_byte_order_mark_has_no_effect
     assert_equal [ "test/t.rb", "test/fixtures/f.yml" ], excluded("﻿test")
   end

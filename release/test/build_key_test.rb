@@ -68,6 +68,18 @@ class BuildKeyTest < Minitest::Test
     assert_equal [ TREE[0], TREE[2], TREE[3] ], entries
   end
 
+  def test_file_name_that_is_not_utf_8_stays_in_the_entries
+    entry = "100644 blob 8888\tdocs/caf\xE9.md".dup.force_encoding(Encoding::UTF_8)
+    @runner.respond(LS_TREE, [ TREE[0], entry ].join("\0"))
+
+    assert_equal [ TREE[0] ], BuildKey.entries(COMMIT, always: [], ignore: ignore("docs/"), run: @runner)
+    assert_equal [ TREE[0], entry ], BuildKey.entries(COMMIT, always: [], ignore: NO_IGNORE, run: @runner)
+  end
+
+  def test_runner_keeps_an_output_that_is_not_utf_8
+    assert_equal "caf\xE9.md".b, Actions.run([ "printf", "caf\\351.md\\0" ]).b
+  end
+
   def test_file_at_gives_the_text_or_nil
     @runner.respond([ "git", "show", "#{COMMIT}:.dockerignore" ], "*.md")
     @runner.fail([ "git", "show", "#{COMMIT}:Dockerfile.dockerignore" ], "fatal: path does not exist")
@@ -82,6 +94,15 @@ class BuildKeyTest < Minitest::Test
     @runner.respond(PULL, COMMIT)
 
     refute BuildKey.newer_head?(repository: "owpac/example", number: "7", head_sha: COMMIT, run: @runner)
+  end
+
+  def test_error_of_github_gives_a_warning_and_no_newer_head
+    @runner.fail(PULL, "gh: Server Error (HTTP 502)")
+
+    output = standard_output { @newer = BuildKey.newer_head?(repository: "owpac/example", number: "7", head_sha: COMMIT, run: @runner) }
+
+    refute @newer
+    assert_includes output, "::warning::GitHub did not give the head of the pull request #7: gh: Server Error (HTTP 502)"
   end
 
   def test_other_head_is_a_newer_head

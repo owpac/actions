@@ -12,8 +12,9 @@
 #   - The patterns apply in their order: the last pattern that matches a file decides.
 #
 # The module does not read [, ], \ and ^ (character classes and escapes): a list with one of these
-# characters, or with a line "!" only, gives a warning and excludes nothing. Thus an error of the
-# module puts more files in a key, never fewer: a build too many, never an old file in a release.
+# characters, with a line "!" only, or with bytes that are not UTF-8, gives a warning and excludes
+# nothing. Thus an error of the module puts more files in a key, never fewer: a build too many,
+# never an old file in a release.
 require_relative "actions"
 
 module IgnoreRules
@@ -89,8 +90,9 @@ module IgnoreRules
   # ".dockerignore". A list that the module cannot read gives a warning and excludes nothing.
   def parse(text, source:)
     Matcher.new(patterns(text))
-  rescue ArgumentError => error
-    Actions.warning("#{source}: #{error.message} The key keeps all the files: each change of a file gives a new build.")
+  rescue ArgumentError, EncodingError => error
+    message = error.is_a?(EncodingError) ? "The list has bytes that are not UTF-8." : error.message
+    Actions.warning("#{source}: #{message} This list excludes no file from the key: more commits give a new build.")
     Matcher.new([])
   end
 

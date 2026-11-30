@@ -535,6 +535,7 @@ With `release-files.yml`, the candidate stays until the release is published. Do
 The job `release` of `release-files.yml` found no candidate for the key of the release commit. Its log gives the name of the candidate. Possible causes:
 
 - A person merged the release pull request during a build, or after a build that failed.
+- A person merged the release pull request after a push to `main`, before `release-pr.yml` updated it. `release-merge.yml` merges only a pull request on the head of `main`.
 - A person deleted the candidate.
 - A commit changed `files`, `checksums-file`, `build-action`, the names of `builds` or a file of the key after the build of the candidate.
 

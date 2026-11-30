@@ -60,11 +60,23 @@ module PlanImage
     )
   end
 
+  # True if the registry has the candidate. Another error than "not found" (a refused token, a
+  # registry that does not answer) gives a warning and false: the job builds the candidate again.
+  def candidate_exists?(candidate_image, run:)
+    run.call([ "docker", "buildx", "imagetools", "inspect", candidate_image ])
+    true
+  rescue Actions::CommandError => error
+    unless error.stderr.match?(PromoteCandidate::NOT_FOUND)
+      Actions.warning("The registry did not give #{candidate_image}: #{error.stderr.strip}. The job builds the candidate again.")
+    end
+    false
+  end
+
   # The decision to build in the release pull request: false if a newer commit is on the pull
-  # request, or if the candidate of the key exists. An error of the registry gives a build.
+  # request, or if the candidate of the key exists.
   def build_candidate?(candidate_image, repository:, number:, head_sha:, run:)
     return false if BuildKey.newer_head?(repository: repository, number: number, head_sha: head_sha, run: run)
-    return true unless PromoteCandidate.image_exists?(candidate_image, run: run)
+    return true unless candidate_exists?(candidate_image, run: run)
 
     Actions.log("The candidate #{candidate_image} has the files of this commit: no build.")
     Actions.write_summary("The candidate `#{candidate_image}` has the files of this commit: no build.")

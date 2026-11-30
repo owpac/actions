@@ -41,9 +41,11 @@ module BuildKey
   def entries(commit, always:, ignore:, run:, folder: ".", folder_ignore: IgnoreRules::Matcher.new([]))
     always_patterns = always.map { |glob| FindVersion.glob_pattern(glob) }
     prefix = folder == "." ? "" : "#{folder}/"
-    tree = run.call([ "git", "ls-tree", "-r", "-z", "--full-tree", commit ]).split("\0")
-    tree.select do |entry|
-      path = entry.split("\t", 2).last
+    tree = run.call([ "git", "ls-tree", "-r", "-z", "--full-tree", commit ]).b.split("\0".b)
+    tree.map { |entry| entry.force_encoding(Encoding::UTF_8) }.select do |entry|
+      # A file name can have bytes that are not UTF-8: the patterns read the name with these bytes
+      # replaced, and the key keeps the entry as it is.
+      path = entry.scrub.split("\t", 2).last
       next true if always_patterns.any? { |pattern| pattern.match?(path) }
       next false unless path.start_with?(prefix)
 
@@ -66,9 +68,15 @@ module BuildKey
   end
 
   # True if the release pull request has a newer commit than head_sha: the run of this commit
-  # builds the candidate.
+  # builds the candidate. If GitHub does not give the head, the function gives a warning and false:
+  # the run continues with its commit.
   def newer_head?(repository:, number:, head_sha:, run:)
-    current_head = run.call([ "gh", "api", "repos/#{repository}/pulls/#{number}", "--jq", ".head.sha" ])
+    begin
+      current_head = run.call([ "gh", "api", "repos/#{repository}/pulls/#{number}", "--jq", ".head.sha" ])
+    rescue Actions::CommandError => error
+      Actions.warning("GitHub did not give the head of the pull request ##{number}: #{error.stderr.strip}")
+      return false
+    end
     return false if current_head == head_sha
 
     Actions.log("The pull request has a newer commit (#{current_head}): the run of this commit builds the candidate.")

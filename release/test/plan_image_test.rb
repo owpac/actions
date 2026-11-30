@@ -117,6 +117,22 @@ class PlanImageTest < Minitest::Test
     assert_includes @output, "The candidate #{CANDIDATE_IMAGE} has the files of this commit: no build."
   end
 
+  def test_error_of_the_registry_gives_a_warning_and_a_build
+    @runner.respond(PULL, HEAD_SHA)
+    @runner.fail(INSPECT, "ERROR: unexpected status from HEAD request: 503 Service Unavailable")
+
+    assert build_candidate?
+    assert_includes @output, "::warning::The registry did not give #{CANDIDATE_IMAGE}"
+  end
+
+  def test_candidate_that_does_not_exist_gives_no_warning
+    @runner.respond(PULL, HEAD_SHA)
+    @runner.fail(INSPECT, "ERROR: #{CANDIDATE_IMAGE}: not found")
+
+    assert build_candidate?
+    refute_includes @output, "::warning::"
+  end
+
   def test_release_pull_request_with_a_newer_commit_builds_nothing
     @runner.respond(PULL, "f0e1d2")
 

@@ -25,12 +25,13 @@ module Actions
   module_function
 
   # Runs a command, with no shell, and returns its standard output without the spaces at the
-  # start and the end. Raises CommandError if the exit code is not 0.
+  # start and the end. Raises CommandError if the exit code is not 0. The output can have bytes
+  # that are not UTF-8, for example a file name: the spaces are removed byte by byte.
   def run(command)
     output, error_output, status = Open3.capture3(*command)
     raise CommandError.new(command, error_output) unless status.success?
 
-    output.strip
+    output.b.strip.force_encoding(output.encoding)
   end
 
   # The runner of the scripts: an object with call(command).
