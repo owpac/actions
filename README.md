@@ -474,7 +474,7 @@ The job `publish` pushed the tag, then the creation of the GitHub release failed
 
 ### The tag exists, with a draft GitHub release
 
-The job `publish` of `release-docker.yml` or the job `release` of `release-files.yml` created the draft release, then the upload of the files or the publication failed. The users do not see a draft release. Do not delete the tag or the draft.
+The job `publish` of `release-docker.yml` or the job `release` of `release-files.yml` created the draft release, then the publication failed. With `release-files.yml`, the upload of the files can also fail. The users do not see a draft release. Do not delete the tag or the draft.
 
 1. Read the log of the failed job.
 2. Run the failed jobs again, or push a correction to `main`. The run keeps the tag and the draft, uploads the files again (only for a release with files), then publishes the release.

@@ -117,7 +117,7 @@ module PublishRelease
       run.call([ "gh", "release", "create", version, "--draft", "--verify-tag", "--title", version, "--notes", notes ])
       Actions.log("Created the draft release #{version}.")
     else
-      Actions.log("The draft release #{version} exists: the script publishes it.")
+      Actions.log("The draft release #{version} of an earlier run exists: the script completes it.")
     end
     unless paths.empty?
       run.call([ "gh", "release", "upload", version, *paths, "--clobber" ])
