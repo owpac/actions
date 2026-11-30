@@ -21,11 +21,29 @@ module CheckFiles
   FILES_FOLDER = "files"
   # A line of the manifest: the SHA-256, 2 spaces, then the name of the file.
   MANIFEST_LINE = /\A(\h{64})  (\S+)\z/
+  # A name of a file of the release: no folder, and no dot at the start.
+  FILE_NAME = /\A[A-Za-z0-9_+-][A-Za-z0-9._+-]*\z/
 
   # A file of the manifest: its name and its SHA-256.
   ManifestEntry = Data.define(:name, :sha256)
 
   module_function
+
+  # The names of the input files. Raises ArgumentError for an empty list, a name with a folder, or
+  # a name that is 2 times in the list.
+  def parse_files(text, checksums_file:)
+    names = Actions.input_lines(text)
+    raise ArgumentError, "The input files gives no file." if names.empty?
+
+    (names + [ checksums_file ].reject(&:empty?)).each do |name|
+      raise ArgumentError, "The file name #{name.inspect} is not correct: give a name with no folder." unless FILE_NAME.match?(name)
+    end
+    duplicates = Actions.duplicates(names)
+    raise ArgumentError, "The input files gives #{duplicates.join(", ")} more than one time." unless duplicates.empty?
+    raise ArgumentError, "The input checksums-file #{checksums_file} is also in the input files." if names.include?(checksums_file)
+
+    names
+  end
 
   # The files of each build in parts: the path of each file, by name. Raises ArgumentError for a
   # folder in the files of a build.
@@ -46,7 +64,7 @@ module CheckFiles
     paths_by_name = files.group_by(&:first).transform_values { |pairs| pairs.map(&:last) }
     missing = names - paths_by_name.keys
     extra = paths_by_name.keys - names
-    duplicates = paths_by_name.select { |_name, paths| paths.size > 1 }.keys
+    duplicates = Actions.duplicates(files.map(&:first))
     empty = files.select { |_name, path| File.zero?(path) }.map(&:first)
     [
       ("No build wrote #{missing.join(", ")}." unless missing.empty?),
@@ -56,9 +74,14 @@ module CheckFiles
     ].compact
   end
 
-  # The lines of a file in the format of sha256sum, for the files of folder.
-  def checksum_lines(folder, names)
-    names.map { |name| "#{Digest::SHA256.file(File.join(folder, name)).hexdigest}  #{name}\n" }.join
+  # The SHA-256 of each file of folder in names, by name.
+  def sha256_by_name(folder, names)
+    names.to_h { |name| [ name, Digest::SHA256.file(File.join(folder, name)).hexdigest ] }
+  end
+
+  # The lines of a file in the format of sha256sum.
+  def checksum_lines(sha256_by_name)
+    sha256_by_name.map { |name, sha256| "#{sha256}  #{name}\n" }.join
   end
 
   # The entries of the manifest of candidate. Raises ArgumentError if the candidate has no manifest,
@@ -103,12 +126,12 @@ module CheckFiles
     folder = File.join(candidate, FILES_FOLDER)
     FileUtils.mkdir_p(folder)
     files.each { |name, path| FileUtils.cp(path, File.join(folder, name)) }
-    all_names = names.dup
+    sha256s = sha256_by_name(folder, names)
     unless checksums_file.empty?
-      File.write(File.join(folder, checksums_file), checksum_lines(folder, names))
-      all_names << checksums_file
+      File.write(File.join(folder, checksums_file), checksum_lines(sha256s))
+      sha256s.merge!(sha256_by_name(folder, [ checksums_file ]))
     end
-    File.write(File.join(candidate, MANIFEST), checksum_lines(folder, all_names))
+    File.write(File.join(candidate, MANIFEST), checksum_lines(sha256s))
     []
   end
 
@@ -144,8 +167,9 @@ module CheckFiles
     case command
     when "join"
       candidate = Actions.read_environment("CANDIDATE")
-      names = Actions.read_environment("FILES").each_line(chomp: true).map(&:strip).reject(&:empty?)
-      exit_code = report(join(Actions.read_environment("PARTS"), candidate, names: names, checksums_file: ENV.fetch("CHECKSUMS_FILE", "").strip))
+      checksums_file = ENV.fetch("CHECKSUMS_FILE", "").strip
+      names = parse_files(Actions.read_environment("FILES"), checksums_file: checksums_file)
+      exit_code = report(join(Actions.read_environment("PARTS"), candidate, names: names, checksums_file: checksums_file))
       return exit_code unless exit_code.zero?
 
       Actions.write_summary(summary(

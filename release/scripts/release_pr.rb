@@ -143,7 +143,7 @@ module ReleasePr
     run.call([ "git", "config", "user.name", bot ])
     run.call([ "git", "config", "user.email", "#{bot_id}+#{bot}@users.noreply.github.com" ])
     run.call([ "git", "checkout", "--quiet", "-B", RELEASE_BRANCH ])
-    run.call([ "git", "add", "VERSION", "CHANGELOG.md", *version_paths ])
+    run.call([ "git", "add", *VersionFiles::RELEASE_FILES, *version_paths ])
     run.call([ "git", "commit", "--quiet", "-m", "#{RELEASE_COMMIT_PREFIX}#{version}" ])
     # The branch release belongs to this script: each run writes it again from main.
     run.call([ "git", "push", "--quiet", "--force", "origin", RELEASE_BRANCH ])

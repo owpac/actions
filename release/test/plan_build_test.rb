@@ -23,31 +23,6 @@ class PlanBuildTest < Minitest::Test
 
   def setup
     @runner = FakeRunner.new
-    @runner.respond([ "gh", "api", "repos/#{REPOSITORY}", "--jq", ".id" ], "101")
-  end
-
-  def test_files_are_the_lines_of_the_input
-    assert_equal [ "app.bin", "app.bin.sha256" ], PlanBuild.parse_files("app.bin\n\n  app.bin.sha256\n", checksums_file: "")
-  end
-
-  def test_files_refuse_an_empty_list
-    assert_raises(ArgumentError) { PlanBuild.parse_files("\n", checksums_file: "") }
-  end
-
-  def test_files_refuse_a_folder
-    error = assert_raises(ArgumentError) { PlanBuild.parse_files("build/app.bin", checksums_file: "") }
-
-    assert_includes error.message, "no folder"
-  end
-
-  def test_files_refuse_a_name_2_times
-    error = assert_raises(ArgumentError) { PlanBuild.parse_files("app.bin\napp.bin", checksums_file: "") }
-
-    assert_includes error.message, "more than one time"
-  end
-
-  def test_checksums_file_must_not_be_in_the_files
-    assert_raises(ArgumentError) { PlanBuild.parse_files("app.bin\nSHA256SUMS", checksums_file: "SHA256SUMS") }
   end
 
   def test_no_builds_give_one_build_on_the_runner_of_the_scripts
@@ -102,7 +77,7 @@ class PlanBuildTest < Minitest::Test
   end
 
   def build_candidate?
-    standard_output { @build = PlanBuild.build_candidate?(ARTIFACT, repository: REPOSITORY, number: "7", head_sha: HEAD_SHA, run: @runner) }
+    standard_output { @build = PlanBuild.build_candidate?(ARTIFACT, repository: REPOSITORY, repository_id: 101, number: "7", head_sha: HEAD_SHA, run: @runner) }
     @build
   end
 
@@ -129,5 +104,24 @@ class PlanBuildTest < Minitest::Test
 
     refute build_candidate?
     assert_empty @runner.calls_with(ARTIFACTS)
+  end
+
+  def test_build_action_with_an_action_yml_passes
+    PlanBuild.check_build_action(HEAD_SHA, ".github/actions/release-build", run: @runner)
+
+    assert_equal [ "git", "cat-file", "-e", "#{HEAD_SHA}:.github/actions/release-build/action.yml" ], @runner.calls.first
+  end
+
+  def test_build_action_with_an_action_yaml_passes
+    @runner.fail([ "git", "cat-file", "-e", "#{HEAD_SHA}:.github/actions/release-build/action.yml" ])
+
+    PlanBuild.check_build_action(HEAD_SHA, ".github/actions/release-build", run: @runner)
+  end
+
+  def test_build_action_with_no_action_file_stops_the_plan
+    @runner.fail([ "git", "cat-file" ])
+
+    error = assert_raises(ArgumentError) { PlanBuild.check_build_action(HEAD_SHA, "build", run: @runner) }
+    assert_includes error.message, "The folder build of the input build-action has no action.yml"
   end
 end

@@ -10,7 +10,6 @@ class FindCandidateTest < Minitest::Test
 
   def setup
     @runner = FakeRunner.new
-    @runner.respond([ "gh", "api", "repos/#{REPOSITORY}", "--jq", ".id" ], REPOSITORY_ID.to_s)
   end
 
   def artifact(id, created_at:, branch: "release", head_repository_id: REPOSITORY_ID, expired: false, name: NAME)
@@ -25,7 +24,7 @@ class FindCandidateTest < Minitest::Test
   end
 
   def find
-    FindCandidate.find(NAME, repository: REPOSITORY, run: @runner)
+    FindCandidate.find(NAME, repository: REPOSITORY, repository_id: REPOSITORY_ID, run: @runner)
   end
 
   def test_name_of_the_candidate

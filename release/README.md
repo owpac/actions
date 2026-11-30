@@ -16,9 +16,9 @@ The scripts serve 2 release workflows: `release-docker.yml` (an image) and `rele
 | [`scripts/version_files.rb`](scripts/version_files.rb) | `release-pr` | Writes the version in the files of the input `version-files`. Each file must have exactly one match. |
 | [`scripts/merge_release_pr.rb`](scripts/merge_release_pr.rb) | `release-merge` | Merges the release pull request if it is CLEAN, not a draft, and on the head of `main`. |
 | [`scripts/find_version.rb`](scripts/find_version.rb) | `version` | Finds the mode of the run, the version, the release commit and its tree. `KIND=files` gives the files of the build of `release-files.yml`. |
-| [`scripts/plan_build.rb`](scripts/plan_build.rb) | `version` (files) | Gives the key of the files of the build, the name of the candidate and the matrix of the builds, then decides the build. |
+| [`scripts/plan_build.rb`](scripts/plan_build.rb) | `version` (files) | Gives the key of the files of the build, the name of the candidate, the matrix of the builds and the folder of the build action, then decides the build. |
 | [`scripts/find_candidate.rb`](scripts/find_candidate.rb) | `version`, `release` (files) | Finds the candidate of a key: an artifact of a run of the branch `release` of the repository. |
-| [`scripts/check_files.rb`](scripts/check_files.rb) | `candidate`, `release` (files) | Joins the files of the builds, writes the manifest and the checksums file, then checks the candidate before the release. |
+| [`scripts/check_files.rb`](scripts/check_files.rb) | `version`, `candidate`, `release` (files) | Reads the input `files`, joins the files of the builds, writes the manifest and the checksums file, then checks the candidate before the release. |
 | [`scripts/check_image_starts.rb`](scripts/check_image_starts.rb) | `build` | Starts the image and sends `GET /up` 2 times, 15 s apart. |
 | [`scripts/join_images.rb`](scripts/join_images.rb) | `merge` | Joins the images of the 2 platforms in one tag. |
 | [`scripts/promote_candidate.rb`](scripts/promote_candidate.rb) | `promote` | Gives the image of the release files to `IMAGE:<version>`: it keeps an earlier image, or copies the candidate. |

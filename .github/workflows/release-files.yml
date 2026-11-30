@@ -143,6 +143,7 @@ jobs:
       artifact: ${{ steps.plan.outputs.artifact }}
       builds: ${{ steps.plan.outputs.builds }}
       build: ${{ steps.plan.outputs.build }}
+      build-action: ${{ steps.plan.outputs.build-action }}
     steps:
       # fetch-depth 0 also fetches the tags, and the head of a pull request.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -194,9 +195,8 @@ jobs:
           VERSION: ${{ steps.find.outputs.version }}
           COMMIT: ${{ steps.find.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           REPOSITORY: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPOSITORY_ID: ${{ github.repository_id }}
           PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
           FILES: ${{ inputs.files }}
           BUILDS: ${{ inputs.builds }}
@@ -253,23 +253,17 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.mode == 'candidate' && needs.version.outputs.commit || github.sha }}
           persist-credentials: false
-      # uses: takes no expression: the step copies the build action to a fixed path. The folder
-      # .owpac-release-build stays in the checkout during the build. .git/info/exclude hides it from
-      # git: a build that reads git status (a version with "dirty") sees a clean checkout.
+      # uses: takes no expression: the step copies the build action to a fixed path. The job version
+      # gives the folder, and checks its action.yml. The folder .owpac-release-build stays in the
+      # checkout during the build. .git/info/exclude hides it from git: a build that reads git status
+      # (a version with "dirty") sees a clean checkout.
       - name: Copy the build action of the project
         env:
-          BUILD_ACTION: ${{ inputs.build-action }}
+          BUILD_ACTION: ${{ needs.version.outputs.build-action }}
           OUTPUT_DIRECTORY: ${{ runner.temp }}/release-files/${{ matrix.name }}
         run: |
-          folder="${BUILD_ACTION:-.github/actions/release-build}"
-          folder="${folder#./}"
-          folder="${folder%/}"
-          if [ ! -f "$folder/action.yml" ] && [ ! -f "$folder/action.yaml" ]; then
-            echo "::error::The folder \"$folder\" of the input build-action has no action.yml."
-            exit 1
-          fi
           mkdir .owpac-release-build
-          cp -R "$folder/." .owpac-release-build/
+          cp -R "$BUILD_ACTION/." .owpac-release-build/
           echo "/.owpac-release-build/" >> .git/info/exclude
           mkdir -p "$OUTPUT_DIRECTORY"
       - name: Build the files
@@ -364,6 +358,7 @@ jobs:
         env:
           ARTIFACT: ${{ needs.version.outputs.artifact }}
           REPOSITORY: ${{ github.repository }}
+          REPOSITORY_ID: ${{ github.repository_id }}
           GH_TOKEN: ${{ github.token }}
         run: ruby .owpac-actions/release/scripts/find_candidate.rb
       # The action checks the digest of the artifact. merge-multiple puts the files of the artifact

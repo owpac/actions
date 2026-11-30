@@ -24,8 +24,7 @@ module VersionFiles
   # The entries of the input version-files. Raises ArgumentError for a line with no expression,
   # an expression that Ruby refuses, or the path VERSION or CHANGELOG.md.
   def parse(text)
-    lines = text.each_line(chomp: true).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
-    lines.map do |line|
+    Actions.input_lines(text).map do |line|
       path, source = line.split(/\s+/, 2)
       raise ArgumentError, "The line #{line.inspect} of the input version-files has no expression." if source.nil?
       if RELEASE_FILES.include?(path.delete_prefix("./"))

@@ -11,9 +11,9 @@
 # the release pull request.
 require "json"
 require_relative "actions"
+require_relative "find_version"
 
 module FindCandidate
-  RELEASE_BRANCH = "release"
   PREFIX = "release-files"
   RECOVERY_HELP = "https://github.com/owpac/actions#a-release-of-files-with-no-candidate"
 
@@ -37,14 +37,14 @@ module FindCandidate
   def release_artifact?(artifact, repository_id)
     workflow_run = artifact["workflow_run"] || {}
     !artifact.fetch("expired") &&
-      workflow_run["head_branch"] == RELEASE_BRANCH &&
+      workflow_run["head_branch"] == FindVersion::RELEASE_BRANCH &&
       workflow_run["repository_id"] == repository_id &&
       workflow_run["head_repository_id"] == repository_id
   end
 
-  # The newest candidate with this name, or nil.
-  def find(name, repository:, run:)
-    repository_id = run.call([ "gh", "api", "repos/#{repository}", "--jq", ".id" ]).to_i
+  # The newest candidate with this name in repository (owner/name, with the id repository_id), or
+  # nil.
+  def find(name, repository:, repository_id:, run:)
     api_output = run.call([ "gh", "api", "--paginate", "--slurp", "repos/#{repository}/actions/artifacts?name=#{name}&per_page=100" ])
     artifacts = parse_artifacts(api_output).select { |artifact| artifact.fetch("name") == name && release_artifact?(artifact, repository_id) }
     newest = artifacts.max_by { |artifact| artifact.fetch("created_at") }
@@ -55,7 +55,10 @@ module FindCandidate
 
   def main
     name = Actions.read_environment("ARTIFACT")
-    candidate = find(name, repository: Actions.read_environment("REPOSITORY"), run: Actions.runner)
+    candidate = find(
+      name,
+      repository: Actions.read_environment("REPOSITORY"), repository_id: Actions.read_environment("REPOSITORY_ID").to_i, run: Actions.runner
+    )
     if candidate.nil?
       return Actions.error("No candidate #{name} from the release pull request: the release publishes only the files that the " \
                            "release pull request built. Read #{RECOVERY_HELP}")

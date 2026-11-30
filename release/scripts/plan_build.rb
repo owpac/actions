@@ -20,17 +20,19 @@
 #   release     no build: the job release publishes the candidate
 #   none        no build
 #
-# Outputs: key, artifact (the name of the candidate), builds (the matrix, in JSON) and build (true or
-# false).
+# A build needs action.yml in the folder of the build action at COMMIT.
+#
+# Outputs: key, artifact (the name of the candidate), builds (the matrix, in JSON), build (true or
+# false) and build-action (the folder of the build action, with no ./ at the start and no / at the
+# end).
 require "digest"
 require "json"
 require_relative "actions"
+require_relative "check_files"
 require_relative "find_candidate"
 require_relative "find_version"
 
 module PlanBuild
-  # A name of a file of the release: no folder, and no dot at the start.
-  FILE_NAME = /\A[A-Za-z0-9_+-][A-Za-z0-9._+-]*\z/
   # A name of a build: it goes into the name of an artifact.
   BUILD_NAME = /\A[A-Za-z0-9_-][A-Za-z0-9._-]*\z/
   DEFAULT_BUILD = "default"
@@ -40,25 +42,9 @@ module PlanBuild
 
   module_function
 
-  # The names of the input files. Raises ArgumentError for an empty list, a name with a folder, or
-  # a name that is 2 times in the list.
-  def parse_files(text, checksums_file:)
-    names = text.each_line(chomp: true).map(&:strip).reject(&:empty?)
-    raise ArgumentError, "The input files gives no file." if names.empty?
-
-    (names + [ checksums_file ].reject(&:empty?)).each do |name|
-      raise ArgumentError, "The file name #{name.inspect} is not correct: give a name with no folder." unless FILE_NAME.match?(name)
-    end
-    duplicates = names.tally.select { |_name, count| count > 1 }.keys
-    raise ArgumentError, "The input files gives #{duplicates.join(", ")} more than one time." unless duplicates.empty?
-    raise ArgumentError, "The input checksums-file #{checksums_file} is also in the input files." if names.include?(checksums_file)
-
-    names
-  end
-
   # The builds of the input builds, or one build "default" on default_runner.
   def parse_builds(text, default_runner:)
-    lines = text.each_line(chomp: true).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
+    lines = Actions.input_lines(text)
     return [ Build.new(name: DEFAULT_BUILD, runner: default_runner) ] if lines.empty?
 
     builds = lines.map do |line|
@@ -69,7 +55,7 @@ module PlanBuild
 
       Build.new(name: name, runner: runner)
     end
-    duplicates = builds.map(&:name).tally.select { |_name, count| count > 1 }.keys
+    duplicates = Actions.duplicates(builds.map(&:name))
     raise ArgumentError, "The input builds gives the build #{duplicates.join(", ")} more than one time." unless duplicates.empty?
 
     builds
@@ -92,16 +78,28 @@ module PlanBuild
     Digest::SHA256.hexdigest("#{entries.join("\n")}\n#{JSON.generate(inputs)}")
   end
 
+  # Raises ArgumentError if commit has no action.yml (or action.yaml) in the folder of the build
+  # action.
+  def check_build_action(commit, folder, run:)
+    found = [ "action.yml", "action.yaml" ].any? do |name|
+      run.call([ "git", "cat-file", "-e", "#{commit}:#{folder}/#{name}" ])
+      true
+    rescue Actions::CommandError
+      false
+    end
+    raise ArgumentError, "The folder #{folder} of the input build-action has no action.yml at the commit #{commit}." unless found
+  end
+
   # The decision to build in a release pull request: false if a newer commit is on the pull request,
   # or if a candidate of the key exists.
-  def build_candidate?(artifact, repository:, number:, head_sha:, run:)
+  def build_candidate?(artifact, repository:, repository_id:, number:, head_sha:, run:)
     current_head = run.call([ "gh", "api", "repos/#{repository}/pulls/#{number}", "--jq", ".head.sha" ])
     if current_head != head_sha
       Actions.log("The pull request has a newer commit (#{current_head}): the run of this commit builds the files.")
       return false
     end
 
-    candidate = FindCandidate.find(artifact, repository: repository, run: run)
+    candidate = FindCandidate.find(artifact, repository: repository, repository_id: repository_id, run: run)
     return true if candidate.nil?
 
     Actions.log("The candidate #{artifact} of the run #{candidate.run_id} has the files of this commit: no build.")
@@ -114,25 +112,32 @@ module PlanBuild
     mode = Actions.read_environment("MODE")
     version = Actions.read_environment("VERSION")
     checksums_file = ENV.fetch("CHECKSUMS_FILE", "").strip
-    files = parse_files(Actions.read_environment("FILES"), checksums_file: checksums_file)
+    files = CheckFiles.parse_files(Actions.read_environment("FILES"), checksums_file: checksums_file)
     builds = parse_builds(ENV.fetch("BUILDS", ""), default_runner: Actions.read_environment("RUNNER_X64"))
     build_action = FindVersion.build_action_folder(ENV.fetch("BUILD_ACTION", ""))
     globs = FindVersion.build_globs(build_action, ENV.fetch("PATHS", ""))
     inputs = { "files" => files, "builds" => builds.map(&:name), "checksums-file" => checksums_file, "build-action" => build_action }
-    build_key = key(build_entries(Actions.read_environment("COMMIT"), globs, run: run), inputs)
+    commit = Actions.read_environment("COMMIT")
+    build_key = key(build_entries(commit, globs, run: run), inputs)
     artifact = FindCandidate.artifact_name(version, build_key)
 
+    # In a pull request, COMMIT is the head of the pull request.
     build = case mode
     when "check" then true
     when "candidate"
-      number = Actions.read_environment("PULL_REQUEST_NUMBER")
-      repository = Actions.read_environment("REPOSITORY")
-      build_candidate?(artifact, repository: repository, number: number, head_sha: Actions.read_environment("HEAD_SHA"), run: run)
+      build_candidate?(
+        artifact,
+        repository: Actions.read_environment("REPOSITORY"), repository_id: Actions.read_environment("REPOSITORY_ID").to_i,
+        number: Actions.read_environment("PULL_REQUEST_NUMBER"), head_sha: commit, run: run
+      )
     else false
     end
+    check_build_action(commit, build_action, run: run) if build
 
     Actions.log("Key: #{build_key}, candidate: #{artifact}, builds: #{builds.map(&:name).join(", ")}, build: #{build}.")
-    Actions.write_outputs("key" => build_key, "artifact" => artifact, "builds" => matrix(builds), "build" => build)
+    Actions.write_outputs(
+      "key" => build_key, "artifact" => artifact, "builds" => matrix(builds), "build" => build, "build-action" => build_action
+    )
     0
   end
 end

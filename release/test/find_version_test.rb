@@ -184,16 +184,16 @@ class FindVersionTest < Minitest::Test
   end
 
   def test_project_that_builds_only_in_the_release_pull_request_skips_the_check
-    standard_output { @mode = FindVersion.skip_check("check", check_only: false, check_pull_requests: false) }
+    standard_output { @mode = FindVersion.skip_check("check", check_pull_requests: false) }
 
     assert_equal "none", @mode
   end
 
-  def test_check_only_keeps_the_check
-    assert_equal "check", FindVersion.skip_check("check", check_only: true, check_pull_requests: false)
+  def test_project_that_builds_in_each_pull_request_keeps_the_check
+    assert_equal "check", FindVersion.skip_check("check", check_pull_requests: true)
   end
 
   def test_release_pull_request_keeps_its_candidate
-    assert_equal "candidate", FindVersion.skip_check("candidate", check_only: false, check_pull_requests: false)
+    assert_equal "candidate", FindVersion.skip_check("candidate", check_pull_requests: false)
   end
 end

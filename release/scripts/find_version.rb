@@ -31,6 +31,10 @@ module FindVersion
   UNRELEASED_VERSION = "0.0.0"
   RELEASE_BRANCH = "release"
   MAIN_BRANCH = "main"
+  # The files of the build of each release workflow: VERSION and the release workflows of the
+  # project. release-files.yml adds the folder of the build action.
+  BUILD_FILES = [ "VERSION", ".github/workflows/release*.yml" ].freeze
+  DEFAULT_BUILD_ACTION = ".github/actions/release-build"
   # The files that change the image or its start, relative to the root of the repository:
   #   - the files that the Dockerfile reads before COPY . . (the build of the gems);
   #   - the files that only the start of the image reads: the production settings, and the schemas
@@ -52,14 +56,8 @@ module FindVersion
     "config/queue.yml",
     "config/recurring.yml",
     "db/*_schema.rb",
-    "VERSION",
-    ".github/workflows/release*.yml"
+    *BUILD_FILES
   ].freeze
-
-  # The files of the build of release-files.yml, with the folder of the build action: VERSION and
-  # the release workflows of the project.
-  BUILD_FILES = [ "VERSION", ".github/workflows/release*.yml" ].freeze
-  DEFAULT_BUILD_ACTION = ".github/actions/release-build"
 
   # Where the build of a run pushes its image. push is false when the build only checks it.
   BuildTarget = Data.define(:package, :push)
@@ -129,7 +127,7 @@ module FindVersion
   # have no effect. A glob with ! or [ gives a warning: glob_pattern reads these characters as
   # text.
   def parse_globs(text, input: "paths")
-    globs = text.each_line(chomp: true).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
+    globs = Actions.input_lines(text)
     globs.select { |glob| glob.match?(/[!\[]/) }.each do |glob|
       Actions.warning("The glob #{glob.inspect} of the input #{input} has ! or [: the filter reads these characters as text.")
     end
@@ -173,10 +171,9 @@ module FindVersion
   end
 
   # The mode none for a pull request in mode check if the project builds only in the release pull
-  # request (check_pull_requests false). check_only keeps the mode check: the tests of
-  # owpac/actions build in each pull request.
-  def skip_check(mode, check_only:, check_pull_requests:)
-    return mode unless mode == "check" && !check_only && !check_pull_requests
+  # request (check_pull_requests false).
+  def skip_check(mode, check_pull_requests:)
+    return mode unless mode == "check" && !check_pull_requests
 
     Actions.log("The input check-pull-requests is false: no build outside the release pull request.")
     "none"
@@ -227,12 +224,13 @@ module FindVersion
       built_commit = commit
     else
       commit = Actions.read_environment("HEAD_SHA")
+      # check_only keeps the mode check: the tests of owpac/actions build in each pull request.
       mode = if check_only
         "check"
       else
-        find_pull_request_mode(Actions.read_environment("HEAD_REF"), Actions.read_environment("HEAD_REPOSITORY"), repository: repository)
+        pull_request_mode = find_pull_request_mode(Actions.read_environment("HEAD_REF"), Actions.read_environment("HEAD_REPOSITORY"), repository: repository)
+        skip_check(pull_request_mode, check_pull_requests: ENV["CHECK_PULL_REQUESTS"] != "false")
       end
-      mode = skip_check(mode, check_only: check_only, check_pull_requests: ENV["CHECK_PULL_REQUESTS"] != "false")
       # The checkout of a pull request is its merge with the base branch: the build uses these
       # files, and HEAD^1 is the base branch.
       if mode == "check"

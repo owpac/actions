@@ -50,6 +50,17 @@ module Actions
     end
   end
 
+  # The lines of an input of a workflow (one item on each line), with no spaces at the start and at
+  # the end. The empty lines and the lines that start with # have no effect.
+  def input_lines(text)
+    text.each_line(chomp: true).map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
+  end
+
+  # The items that are more than one time in list.
+  def duplicates(list)
+    list.tally.select { |_item, count| count > 1 }.keys
+  end
+
   # Adds Markdown to the summary of the job, if the workflow gives GITHUB_STEP_SUMMARY.
   def write_summary(markdown)
     path = ENV.fetch("GITHUB_STEP_SUMMARY", "")

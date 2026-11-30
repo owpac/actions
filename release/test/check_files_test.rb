@@ -128,4 +128,32 @@ class CheckFilesTest < Minitest::Test
 
     assert_equal [ "The candidate has no manifest.sha256." ], CheckFiles.verify(@candidate)
   end
+
+  def test_files_are_the_lines_of_the_input
+    assert_equal [ "app.bin", "app.bin.sha256" ], CheckFiles.parse_files("app.bin\n\n  app.bin.sha256\n", checksums_file: "")
+  end
+
+  def test_files_refuse_an_empty_list
+    assert_raises(ArgumentError) { CheckFiles.parse_files("\n", checksums_file: "") }
+  end
+
+  def test_files_refuse_a_folder
+    error = assert_raises(ArgumentError) { CheckFiles.parse_files("build/app.bin", checksums_file: "") }
+
+    assert_includes error.message, "no folder"
+  end
+
+  def test_files_refuse_a_name_2_times
+    error = assert_raises(ArgumentError) { CheckFiles.parse_files("app.bin\napp.bin", checksums_file: "") }
+
+    assert_includes error.message, "more than one time"
+  end
+
+  def test_checksums_file_must_not_be_in_the_files
+    assert_raises(ArgumentError) { CheckFiles.parse_files("app.bin\nSHA256SUMS", checksums_file: "SHA256SUMS") }
+  end
+
+  def test_files_ignore_the_comments
+    assert_equal [ "app.bin" ], CheckFiles.parse_files("# the firmware\napp.bin\n", checksums_file: "")
+  end
 end

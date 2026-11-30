@@ -9,12 +9,12 @@
 # no build of the release pull request runs at the same time. If GitHub refuses a delete, the script
 # gives a warning and continues: the release is published, and each artifact expires after its
 # retention-days.
-require "json"
 require_relative "actions"
+require_relative "find_candidate"
 require_relative "release_tags"
 
 module DeleteArtifacts
-  CANDIDATE_NAME = /\Arelease-files-(\d{4}\.\d+\.\d+)-\h{64}\z/
+  CANDIDATE_NAME = /\A#{Regexp.escape(FindCandidate::PREFIX)}-(\d{4}\.\d+\.\d+)-\h{64}\z/
 
   module_function
 
@@ -38,7 +38,7 @@ module DeleteArtifacts
       return 0
     end
 
-    artifacts = JSON.parse(api_output).flat_map { |page| page.fetch("artifacts") }
+    artifacts = FindCandidate.parse_artifacts(api_output)
     deleted = artifacts_to_delete(artifacts, version).count do |artifact|
       run.call([ "gh", "api", "-X", "DELETE", "repos/#{repository}/actions/artifacts/#{artifact.fetch("id")}" ])
       Actions.log("Deleted the candidate #{artifact.fetch("name")} (#{artifact.fetch("id")}).")
