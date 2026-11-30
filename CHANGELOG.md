@@ -2,6 +2,12 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
+## [v2026.11.7](https://github.com/owpac/actions/releases/tag/2026.11.7)
+
+### Features
+
+- **Breaking:** give release-docker.yml the key of its files and manual-test, and the same key to release-files.yml ([#13](https://github.com/owpac/actions/pull/13))
+
 ## [v2026.11.6](https://github.com/owpac/actions/releases/tag/2026.11.6)
 
 ### Bug fixes
