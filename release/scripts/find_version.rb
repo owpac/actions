@@ -60,8 +60,9 @@ module FindVersion
   # The mode of a push to main: "release" or "none".
   #
   # The tag of a released version points to the commit that wrote VERSION. The release is
-  # complete when the GitHub release exists, because the job publish creates it last. Raises
-  # Actions::CommandError if GitHub cannot read the release.
+  # complete when the GitHub release is published, because the job publish publishes it last. The
+  # API gives HTTP 404 for a draft release: the run completes it. Raises Actions::CommandError if
+  # GitHub cannot read the release.
   def find_push_mode(version, release_commit, repository:, run:)
     if version == UNRELEASED_VERSION
       Actions.log("main has no version yet: no release.")

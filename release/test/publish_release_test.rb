@@ -110,18 +110,66 @@ class PublishReleaseTest < Minitest::Test
     assert_equal [ [ "git", "rev-parse", "-q", "--verify", "refs/tags/2026.11.2" ] ], @runner.calls
   end
 
-  def test_existing_release_is_kept
-    standard_output { PublishRelease.publish("2026.11.2", "notes", run: @runner) }
+  VIEW_DRAFT = [ "gh", "release", "view", "2026.11.2", "--json", "isDraft", "--jq", ".isDraft" ].freeze
+  CREATE_DRAFT = [ "gh", "release", "create", "2026.11.2", "--draft", "--verify-tag", "--title", "2026.11.2", "--notes", "notes" ].freeze
+  PATHS = [ "/candidate/files/app.bin", "/candidate/files/SHA256SUMS" ].freeze
+  UPLOAD = [ "gh", "release", "upload", "2026.11.2", *PATHS, "--clobber" ].freeze
+  PUBLISH_DRAFT = [ "gh", "release", "edit", "2026.11.2", "--draft=false" ].freeze
 
-    assert_equal [ [ "gh", "release", "view", "2026.11.2" ] ], @runner.calls
+  # Publishes the release 2026.11.2 with the notes "notes" and the files of paths.
+  def publish(paths: [])
+    standard_output { PublishRelease.publish("2026.11.2", "notes", run: @runner, paths: paths) }
   end
 
-  def test_new_release_is_published
-    @runner.fail([ "gh", "release", "view" ], "release not found")
+  # Each release has the same path: a draft, then the publication. A release with no files has no
+  # upload.
+  def test_new_release_starts_as_a_draft_then_is_published
+    @runner.fail(VIEW_DRAFT, "release not found")
 
-    standard_output { PublishRelease.publish("2026.11.2", "notes", run: @runner) }
+    publish
 
-    assert_equal [ "gh", "release", "create", "2026.11.2", "--verify-tag", "--title", "2026.11.2", "--notes", "notes" ], @runner.calls.last
+    assert_equal [ VIEW_DRAFT, CREATE_DRAFT, PUBLISH_DRAFT ], @runner.calls
+  end
+
+  def test_new_release_with_files_gets_the_files_before_the_publication
+    @runner.fail(VIEW_DRAFT, "release not found")
+
+    publish(paths: PATHS)
+
+    assert_equal [ VIEW_DRAFT, CREATE_DRAFT, UPLOAD, PUBLISH_DRAFT ], @runner.calls
+  end
+
+  # A draft of an earlier run keeps its notes.
+  def test_draft_of_an_earlier_run_is_published
+    @runner.respond(VIEW_DRAFT, "true")
+
+    publish
+
+    assert_equal [ VIEW_DRAFT, PUBLISH_DRAFT ], @runner.calls
+  end
+
+  def test_draft_of_an_earlier_run_gets_the_files_then_the_publication
+    @runner.respond(VIEW_DRAFT, "true")
+
+    publish(paths: PATHS)
+
+    assert_equal [ VIEW_DRAFT, UPLOAD, PUBLISH_DRAFT ], @runner.calls
+  end
+
+  def test_published_release_stays
+    @runner.respond(VIEW_DRAFT, "false")
+
+    publish(paths: PATHS)
+
+    assert_equal [ VIEW_DRAFT ], @runner.calls
+  end
+
+  # Only "release not found" gives a new release.
+  def test_error_of_the_api_stops_the_release
+    @runner.fail(VIEW_DRAFT, "HTTP 502: Bad Gateway")
+
+    assert_raises(Actions::CommandError) { publish }
+    assert_equal [ VIEW_DRAFT ], @runner.calls
   end
 
   CONFIG = "/tmp/cliff.toml"
@@ -131,15 +179,16 @@ class PublishReleaseTest < Minitest::Test
   CHANGELOG_OF_THE_COMMIT = [ "git", "show", "a1b2c3:CHANGELOG.md" ]
   TAG_LIST = [ "git", "tag", "--list" ]
 
-  # Releases 2026.11.2: a new tag, then a new GitHub release. Returns the notes of the release.
+  # Releases 2026.11.2: a new tag, then a new GitHub release. Returns the notes of the release: the
+  # last argument of gh release create.
   def release(after_sha: "", tags: "2026.11.1\n2026.11.2")
     @runner.fail([ "git", "rev-parse" ])
-    @runner.fail([ "gh", "release", "view" ], "release not found")
+    @runner.fail(VIEW_DRAFT, "release not found")
     @runner.respond(TAG_LIST, tags)
     @output = standard_output do
       PublishRelease.release(version: "2026.11.2", commit: "a1b2c3", image: IMAGE, repository: REPOSITORY, after_sha: after_sha, config: CONFIG, run: @runner)
     end
-    @runner.calls.last.last
+    @runner.calls_with([ "gh", "release", "create" ]).first.last
   end
 
   def test_notes_come_from_git_cliff_after_the_tag
@@ -236,53 +285,11 @@ class PublishReleaseTest < Minitest::Test
     CheckFiles::ManifestEntry.new(name: "app.bin", sha256: "1" * 64),
     CheckFiles::ManifestEntry.new(name: "SHA256SUMS", sha256: "2" * 64)
   ].freeze
-  VIEW_DRAFT = [ "gh", "release", "view", "2026.11.2", "--json", "isDraft", "--jq", ".isDraft" ].freeze
-  PATHS = [ "/candidate/files/app.bin", "/candidate/files/SHA256SUMS" ].freeze
 
   def test_notes_of_a_release_with_files_give_their_sha256
     notes = PublishRelease.release_notes(CHANGELOG, version: "2026.11.2", image: "", repository: REPOSITORY, files: FILES)
 
     assert_equal "### Features\n\n- add the menu\n\nFiles:\n\n- `app.bin`: SHA-256 `#{"1" * 64}`\n- `SHA256SUMS`: SHA-256 `#{"2" * 64}`", notes
-  end
-
-  def publish_with_files
-    standard_output { PublishRelease.publish("2026.11.2", "notes", run: @runner, paths: PATHS) }
-  end
-
-  def test_new_release_with_files_starts_as_a_draft
-    @runner.fail(VIEW_DRAFT, "release not found")
-
-    publish_with_files
-
-    assert_equal [
-      [ "gh", "release", "create", "2026.11.2", "--draft", "--verify-tag", "--title", "2026.11.2", "--notes", "notes" ],
-      [ "gh", "release", "upload", "2026.11.2", *PATHS, "--clobber" ],
-      [ "gh", "release", "edit", "2026.11.2", "--draft=false" ]
-    ], @runner.calls.last(3)
-  end
-
-  def test_draft_of_an_earlier_run_gets_the_files_then_the_publication
-    @runner.respond(VIEW_DRAFT, "true")
-
-    publish_with_files
-
-    assert_empty @runner.calls_with([ "gh", "release", "create" ])
-    assert_equal [ [ "gh", "release", "upload", "2026.11.2", *PATHS, "--clobber" ], [ "gh", "release", "edit", "2026.11.2", "--draft=false" ] ], @runner.calls.last(2)
-  end
-
-  def test_published_release_with_files_stays
-    @runner.respond(VIEW_DRAFT, "false")
-
-    publish_with_files
-
-    assert_equal [ VIEW_DRAFT ], @runner.calls
-  end
-
-  def test_error_of_the_api_stops_the_release_with_files
-    @runner.fail(VIEW_DRAFT, "HTTP 502: Bad Gateway")
-
-    assert_raises(Actions::CommandError) { publish_with_files }
-    assert_empty @runner.calls_with([ "gh", "release", "create" ])
   end
 
   def test_release_reads_the_files_of_the_manifest_of_the_candidate

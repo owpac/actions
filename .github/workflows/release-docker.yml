@@ -25,8 +25,9 @@
 #      its end first. If the copy is not possible (the first release of the package, no candidate,
 #      an error), the jobs build and merge make the image. If IMAGE:<version> already has the image
 #      of these files (an earlier run that failed later), the job keeps it: no copy and no build.
-#   2. The job publish tags this commit of main and publishes the release. git-cliff writes the
-#      notes after the tag, from the commits between the previous release tag and this tag.
+#   2. The job publish tags this commit of main, creates a draft release, then publishes it.
+#      git-cliff writes the notes after the tag, from the commits between the previous release tag
+#      and this tag.
 #   3. The job latest gives IMAGE:latest the digest of IMAGE:<version>. Thus latest never points to
 #      a version with no tag and no release.
 #   4. The job cleanup deletes the candidate of the release and each older version. It keeps the
