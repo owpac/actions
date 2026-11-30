@@ -2,6 +2,12 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
+## [v2026.11.5](https://github.com/owpac/actions/releases/tag/2026.11.5)
+
+### Features
+
+- add release-files.yml, the release of the files of a project ([#9](https://github.com/owpac/actions/pull/9))
+
 ## [v2026.11.4](https://github.com/owpac/actions/releases/tag/2026.11.4)
 
 ### Bug fixes
