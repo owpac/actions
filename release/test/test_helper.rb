@@ -33,7 +33,7 @@ class FakeRunner
     @calls.select { |command| command.first(prefix.size) == prefix }
   end
 
-  def call(command)
+  def call(command, strip: true)
     @calls << command
     matching_prefixes = @responses.keys.select { |prefix| command.first(prefix.size) == prefix }
     return "" if matching_prefixes.empty?

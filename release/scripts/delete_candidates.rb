@@ -28,6 +28,7 @@
 require "json"
 require "time"
 require_relative "actions"
+require_relative "promote_candidate"
 require_relative "release_tags"
 
 module DeleteCandidates
@@ -74,7 +75,7 @@ module DeleteCandidates
 
   # The candidate of the key of the release, or nil.
   def published_candidate(versions, key)
-    versions.find { |version| version.tags.include?("key-#{key}") }
+    versions.find { |version| version.tags.include?(PromoteCandidate.candidate_tag(key)) }
   end
 
   # The limit of the cleanup: the date of the commit of the newest release tag, or the date of the

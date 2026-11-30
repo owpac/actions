@@ -124,7 +124,6 @@ class IgnoreRulesTest < Minitest::Test
 
   def test_empty_list_excludes_nothing
     assert_empty excluded("")
-    assert IgnoreRules.parse("", source: ".dockerignore").empty?
   end
 
   def test_clean_path_has_the_rules_of_go

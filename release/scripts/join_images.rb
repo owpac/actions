@@ -5,6 +5,7 @@
 # the job publish (tag_latest.rb). The release pull request gets its candidate, CANDIDATE:key-<key>.
 # The summary of the job gives the command to pull the candidate.
 require_relative "actions"
+require_relative "promote_candidate"
 
 module JoinImages
   PLATFORM_COUNT = 2
@@ -16,7 +17,7 @@ module JoinImages
   def target_tags(mode, image:, candidate:, version:, key:)
     case mode
     when "release" then [ image, [ "#{image}:#{version}" ] ]
-    when "candidate" then [ candidate, [ "#{candidate}:key-#{key}" ] ]
+    when "candidate" then [ candidate, [ "#{candidate}:#{PromoteCandidate.candidate_tag(key)}" ] ]
     else raise ArgumentError, "The mode #{mode.inspect} pushes no image"
     end
   end

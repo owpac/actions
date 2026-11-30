@@ -15,7 +15,7 @@ class BuildKeyTest < Minitest::Test
     "100644 blob 6666\tweb/notes.md",
     "100644 blob 7777\tlib/tool.rb"
   ].freeze
-  NO_IGNORE = IgnoreRules::Matcher.new([])
+  NO_IGNORE = IgnoreRules::EXCLUDES_NOTHING
 
   def setup
     @runner = FakeRunner.new
@@ -30,6 +30,7 @@ class BuildKeyTest < Minitest::Test
     assert_equal "web", BuildKey.folder("./web/")
     assert_equal ".", BuildKey.folder("")
     assert_equal ".", BuildKey.folder(".")
+    assert_equal ".github/actions/release-build", BuildKey.folder(" ", default: ".github/actions/release-build")
   end
 
   def test_path_in_the_root_folder_is_the_file
@@ -112,5 +113,38 @@ class BuildKeyTest < Minitest::Test
 
     assert @newer
     assert_includes output, "The pull request has a newer commit (f0e1d2)"
+  end
+
+  def build_candidate?(candidate)
+    @searches = 0
+    output = standard_output do
+      @build = BuildKey.build_candidate?(repository: "owpac/example", number: "7", head_sha: COMMIT, run: @runner) do
+        @searches += 1
+        candidate
+      end
+    end
+    [ @build, output ]
+  end
+
+  def test_build_candidate_with_no_candidate_builds
+    @runner.respond(PULL, COMMIT)
+
+    assert_equal [ true, "" ], build_candidate?(nil)
+  end
+
+  def test_build_candidate_with_a_candidate_builds_nothing
+    @runner.respond(PULL, COMMIT)
+
+    build, output = build_candidate?("example-key-0a1b")
+
+    refute build
+    assert_includes output, "The candidate example-key-0a1b has the files of this commit: no build."
+  end
+
+  def test_build_candidate_with_a_newer_head_does_not_search_the_candidate
+    @runner.respond(PULL, "f0e1d2")
+
+    refute build_candidate?(nil).first
+    assert_equal 0, @searches
   end
 end

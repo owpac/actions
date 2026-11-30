@@ -164,6 +164,7 @@ jobs:
       mode: ${{ steps.find.outputs.mode }}
       version: ${{ steps.find.outputs.version }}
       commit: ${{ steps.find.outputs.commit }}
+      build-commit: ${{ steps.find.outputs.build-commit }}
       package: ${{ steps.find.outputs.package }}
       push: ${{ steps.find.outputs.push }}
       key: ${{ steps.plan.outputs.key }}
@@ -227,13 +228,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      # COMMIT is the commit of the job build: the key has the files that the build reads.
+      # The key has the files of the commit that the job build builds.
       - name: Plan the image
         id: plan
         if: steps.find.outputs.mode != 'none'
         env:
           MODE: ${{ steps.find.outputs.mode }}
-          COMMIT: ${{ github.event_name == 'push' && steps.find.outputs.commit || github.sha }}
+          COMMIT: ${{ steps.find.outputs.build-commit }}
           CONTEXT: ${{ inputs.context }}
           IGNORE_PATHS: ${{ inputs.ignore-paths }}
           GH_TOKEN: ${{ github.token }}
@@ -340,7 +341,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'push' && needs.version.outputs.commit || github.sha }}
+          ref: ${{ needs.version.outputs.build-commit }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to GHCR

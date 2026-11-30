@@ -70,8 +70,7 @@ module PlanBuild
   # The folder of the build action, relative to the root of the repository, with no ./ at the start
   # and no / at the end.
   def build_action_folder(build_action)
-    folder = build_action.strip.delete_prefix("./").delete_suffix("/")
-    folder.empty? ? DEFAULT_BUILD_ACTION : folder
+    BuildKey.folder(build_action, default: DEFAULT_BUILD_ACTION)
   end
 
   # The globs of the files of the build that always stay in the key: FindVersion::BUILD_FILES and
@@ -121,17 +120,13 @@ module PlanBuild
     raise ArgumentError, "The folder #{folder} of the input build-action has no action.yml at the commit #{commit}." unless found
   end
 
-  # The decision to build in a release pull request: false if a newer commit is on the pull request,
-  # or if a candidate of the key exists.
+  # The decision to build in a release pull request (BuildKey.build_candidate?). An error of the API
+  # of the artifacts stops the job.
   def build_candidate?(artifact, repository:, repository_id:, number:, head_sha:, run:)
-    return false if BuildKey.newer_head?(repository: repository, number: number, head_sha: head_sha, run: run)
-
-    candidate = FindCandidate.find(artifact, repository: repository, repository_id: repository_id, run: run)
-    return true if candidate.nil?
-
-    Actions.log("The candidate #{artifact} of the run #{candidate.run_id} has the files of this commit: no build.")
-    Actions.write_summary("The candidate `#{artifact}` of the run #{candidate.run_id} has the files of this commit: no build.")
-    false
+    BuildKey.build_candidate?(repository: repository, number: number, head_sha: head_sha, run: run) do
+      candidate = FindCandidate.find(artifact, repository: repository, repository_id: repository_id, run: run)
+      candidate && "#{artifact} of the run #{candidate.run_id}"
+    end
   end
 
   def main

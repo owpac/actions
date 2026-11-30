@@ -43,16 +43,24 @@ class PromoteCandidateTest < Minitest::Test
   end
 
   def test_first_release_of_a_package_builds_the_image
-    @runner.fail(INSPECT + [ "#{IMAGE}:latest" ], "not found")
+    @runner.fail(INSPECT + [ "#{IMAGE}:latest" ], "ERROR: #{IMAGE}:latest: not found\n")
 
     refute promote
     assert_empty copies
   end
 
   def test_missing_candidate_builds_the_image
-    @runner.fail(INSPECT + [ "#{CANDIDATE}:key-9f8e7d" ], "not found")
+    @runner.fail(INSPECT + [ "#{CANDIDATE}:key-9f8e7d" ], "ERROR: #{CANDIDATE}:key-9f8e7d: not found\n")
 
     refute promote
+    refute_includes @output, "::warning::"
+  end
+
+  def test_error_of_the_registry_on_the_candidate_builds_the_image_with_a_warning
+    @runner.fail(INSPECT + [ "#{CANDIDATE}:key-9f8e7d" ], "ERROR: unexpected status from HEAD request: 403 Forbidden\n")
+
+    refute promote
+    assert_includes @output, "::warning::The registry did not give #{CANDIDATE}:key-9f8e7d: ERROR: unexpected status from HEAD request: 403 Forbidden"
   end
 
   def test_failed_copy_builds_the_image_with_a_warning

@@ -43,10 +43,6 @@ module IgnoreRules
       @results = {}
     end
 
-    def empty?
-      @patterns.empty?
-    end
-
     # True if the list excludes the file at path, relative to the root of the list.
     def excluded?(path)
       return false if @patterns.empty?
@@ -84,16 +80,18 @@ module IgnoreRules
     end
   end
 
+  # The matcher of an empty list: it excludes nothing, and keeps no result.
+  EXCLUDES_NOTHING = Matcher.new([]).freeze
+
   module_function
 
   # The matcher of the list text. source names the list in the warnings, for example
   # ".dockerignore". A list that the module cannot read gives a warning and excludes nothing.
   def parse(text, source:)
     Matcher.new(patterns(text))
-  rescue ArgumentError, EncodingError => error
-    message = error.is_a?(EncodingError) ? "The list has bytes that are not UTF-8." : error.message
-    Actions.warning("#{source}: #{message} This list excludes no file from the key: more commits give a new build.")
-    Matcher.new([])
+  rescue ArgumentError => error
+    Actions.warning("#{source}: #{error.message} This list excludes no file from the key: more commits give a new build.")
+    EXCLUDES_NOTHING
   end
 
   # The patterns of the list (ReadAll of moby/patternmatcher/ignorefile). Raises ArgumentError for
@@ -103,6 +101,7 @@ module IgnoreRules
     lines.filter_map do |line|
       # A comment starts at the first character: " # a" is a pattern.
       next if line.start_with?("#")
+      raise ArgumentError, "The list has bytes that are not UTF-8." unless line.valid_encoding?
 
       line = line.strip
       next if line.empty?

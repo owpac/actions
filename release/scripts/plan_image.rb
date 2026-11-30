@@ -2,12 +2,13 @@
 #
 # The key (build_key.rb) has the files of the Docker context that .dockerignore keeps, except the
 # files of IGNORE_PATHS, and the input CONTEXT. As in BuildKit, <context>/Dockerfile.dockerignore
-# replaces <context>/.dockerignore if it exists. The globs of IGNORE_PATHS are relative to the root
-# of the repository. These files always stay in the key: VERSION, the release workflows, and the
+# replaces <context>/.dockerignore if it exists. The patterns of IGNORE_PATHS are relative to the
+# root of the repository. These files always stay in the key: VERSION, the release workflows, and the
 # Dockerfile and the ignore files of the context.
 #
-# COMMIT is the commit that the job build builds: the release commit for a push, and the merge of
-# the pull request with its base branch for a pull request.
+# COMMIT is the commit that the job build builds (the output build-commit of find_version.rb): the
+# release commit for a push, and the merge of the pull request with its base branch for a pull
+# request.
 #
 # MODE (the output of find_version.rb) decides the build:
 #   check       build: find_version.rb already filters the pull requests
@@ -24,11 +25,11 @@ require_relative "ignore_rules"
 require_relative "promote_candidate"
 
 module PlanImage
-  # The files of the context that the build reads, also if .dockerignore excludes them. Docker
-  # also accepts the name "dockerfile".
-  CONTEXT_FILES = [ "Dockerfile", "dockerfile", "Dockerfile.dockerignore", ".dockerignore" ].freeze
   # The ignore files of the context, in the order of BuildKit: the first file that exists applies.
   IGNORE_FILES = [ "Dockerfile.dockerignore", ".dockerignore" ].freeze
+  # The files of the context that the build reads, also if .dockerignore excludes them. Docker
+  # also accepts the name "dockerfile".
+  CONTEXT_FILES = [ "Dockerfile", "dockerfile", *IGNORE_FILES ].freeze
 
   module_function
 
@@ -45,7 +46,7 @@ module PlanImage
       text = BuildKey.file_at(commit, path, run: run)
       return IgnoreRules.parse(text, source: path) unless text.nil?
     end
-    IgnoreRules::Matcher.new([])
+    IgnoreRules::EXCLUDES_NOTHING
   end
 
   # The entries of the key of the image at commit.
@@ -60,27 +61,12 @@ module PlanImage
     )
   end
 
-  # True if the registry has the candidate. Another error than "not found" (a refused token, a
-  # registry that does not answer) gives a warning and false: the job builds the candidate again.
-  def candidate_exists?(candidate_image, run:)
-    run.call([ "docker", "buildx", "imagetools", "inspect", candidate_image ])
-    true
-  rescue Actions::CommandError => error
-    unless error.stderr.match?(PromoteCandidate::NOT_FOUND)
-      Actions.warning("The registry did not give #{candidate_image}: #{error.stderr.strip}. The job builds the candidate again.")
-    end
-    false
-  end
-
-  # The decision to build in the release pull request: false if a newer commit is on the pull
-  # request, or if the candidate of the key exists.
+  # The decision to build in the release pull request (BuildKey.build_candidate?). An error of the
+  # registry gives a warning and a build.
   def build_candidate?(candidate_image, repository:, number:, head_sha:, run:)
-    return false if BuildKey.newer_head?(repository: repository, number: number, head_sha: head_sha, run: run)
-    return true unless candidate_exists?(candidate_image, run: run)
-
-    Actions.log("The candidate #{candidate_image} has the files of this commit: no build.")
-    Actions.write_summary("The candidate `#{candidate_image}` has the files of this commit: no build.")
-    false
+    BuildKey.build_candidate?(repository: repository, number: number, head_sha: head_sha, run: run) do
+      candidate_image if PromoteCandidate.image_exists?(candidate_image, run: run)
+    end
   end
 
   def main
@@ -95,7 +81,7 @@ module PlanImage
     when "check" then true
     when "candidate"
       build_candidate?(
-        "#{Actions.read_environment("CANDIDATE")}:key-#{image_key}",
+        "#{Actions.read_environment("CANDIDATE")}:#{PromoteCandidate.candidate_tag(image_key)}",
         repository: Actions.read_environment("REPOSITORY"), number: Actions.read_environment("PULL_REQUEST_NUMBER"),
         head_sha: Actions.read_environment("HEAD_SHA"), run: run
       )

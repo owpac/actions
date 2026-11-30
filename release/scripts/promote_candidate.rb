@@ -30,11 +30,18 @@ module PromoteCandidate
 
   module_function
 
-  # True if the registry has the image.
+  # The tag of the candidate of key, in the package of the candidates.
+  def candidate_tag(key)
+    "key-#{key}"
+  end
+
+  # True if the registry has the image. Another error than "not found" (a refused token, a registry
+  # that does not answer) gives a warning and false: the caller then builds the image.
   def image_exists?(reference, run:)
     run.call([ "docker", "buildx", "imagetools", "inspect", reference ])
     true
-  rescue Actions::CommandError
+  rescue Actions::CommandError => error
+    Actions.warning("The registry did not give #{reference}: #{error.stderr.strip}") unless error.stderr.match?(NOT_FOUND)
     false
   end
 
@@ -87,7 +94,7 @@ module PromoteCandidate
     version_image = "#{image}:#{version}"
     return true if version_ready?(version_image, key, run: run, pause: pause)
 
-    candidate_image = "#{candidate}:key-#{key}"
+    candidate_image = "#{candidate}:#{candidate_tag(key)}"
     # A copy cannot create a package: GHCR refuses it (403). The first release of a package thus
     # builds its image.
     unless image_exists?("#{image}:latest", run: run)

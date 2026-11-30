@@ -13,6 +13,9 @@
 #   - release-docker.yml: the files of the Docker context, except the files of .dockerignore (Docker
 #     does not send them to the build);
 #   - release-files.yml: all the files of the repository.
+#
+# The module also gives the decision to build a candidate in the release pull request
+# (build_candidate?), for the 2 workflows.
 require "digest"
 require "json"
 require_relative "actions"
@@ -23,10 +26,10 @@ module BuildKey
   module_function
 
   # The folder of the input, relative to the root of the repository, with no ./ at the start and no
-  # / at the end. An empty folder is ".".
-  def folder(text)
+  # / at the end. An empty folder gives default.
+  def folder(text, default: ".")
     folder = text.strip.delete_prefix("./").delete_suffix("/")
-    folder.empty? ? "." : folder
+    folder.empty? ? default : folder
   end
 
   # The path of file in folder, relative to the root of the repository.
@@ -38,10 +41,10 @@ module BuildKey
   #   - each file that matches a glob of always (the syntax of FindVersion.glob_pattern);
   #   - each other file in folder, if folder_ignore (a list relative to folder) and ignore (a list
   #     relative to the root of the repository) do not exclude it.
-  def entries(commit, always:, ignore:, run:, folder: ".", folder_ignore: IgnoreRules::Matcher.new([]))
+  def entries(commit, always:, ignore:, run:, folder: ".", folder_ignore: IgnoreRules::EXCLUDES_NOTHING)
     always_patterns = always.map { |glob| FindVersion.glob_pattern(glob) }
-    prefix = folder == "." ? "" : "#{folder}/"
-    tree = run.call([ "git", "ls-tree", "-r", "-z", "--full-tree", commit ]).b.split("\0".b)
+    prefix = path_in(folder, "")
+    tree = run.call([ "git", "ls-tree", "-r", "-z", "--full-tree", commit ], strip: false).b.split("\0".b)
     tree.map { |entry| entry.force_encoding(Encoding::UTF_8) }.select do |entry|
       # A file name can have bytes that are not UTF-8: the patterns read the name with these bytes
       # replaced, and the key keeps the entry as it is.
@@ -58,11 +61,9 @@ module BuildKey
     Digest::SHA256.hexdigest("#{entries.join("\n")}\n#{JSON.generate(inputs)}")
   end
 
-  # The text of a file at commit, or nil if commit has no file at path. The runner removes the
-  # spaces at the start of the text: a first line " # a" becomes a comment, and thus excludes
-  # nothing.
+  # The text of a file at commit, with no change, or nil if commit has no file at path.
   def file_at(commit, path, run:)
-    run.call([ "git", "show", "#{commit}:#{path}" ])
+    run.call([ "git", "show", "#{commit}:#{path}" ], strip: false)
   rescue Actions::CommandError
     nil
   end
@@ -81,5 +82,20 @@ module BuildKey
 
     Actions.log("The pull request has a newer commit (#{current_head}): the run of this commit builds the candidate.")
     true
+  end
+
+  # The decision to build the candidate in the release pull request: false if a newer commit is on
+  # the pull request, or if the candidate of the key exists. The block finds the candidate: it
+  # gives the name of the candidate, or nil.
+  def build_candidate?(repository:, number:, head_sha:, run:)
+    return false if newer_head?(repository: repository, number: number, head_sha: head_sha, run: run)
+
+    candidate = yield
+    return true if candidate.nil?
+
+    message = "The candidate #{candidate} has the files of this commit: no build."
+    Actions.log(message)
+    Actions.write_summary(message)
+    false
   end
 end

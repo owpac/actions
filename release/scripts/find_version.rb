@@ -18,7 +18,9 @@
 # another branch than main, and each other event, give the mode none.
 # IMAGE and CANDIDATE are optional: a release with no image gives no package.
 #
-# Outputs: mode, version, commit, package (where the build pushes) and push (true or false).
+# Outputs: mode, version, commit, build-commit (the commit that the job build of release-docker.yml
+# builds, and thus the commit of its key), package (where the build pushes) and push (true or
+# false).
 require_relative "actions"
 
 module FindVersion
@@ -186,10 +188,12 @@ module FindVersion
       commit = run.call([ "git", "log", "-1", "--format=%H", "--", "VERSION" ])
       Actions.log("Check only: no release.") if check_only
       mode = check_only ? "none" : find_push_mode(version, commit, repository: repository, run: run)
+      build_commit = commit
     when :other
       Actions.warning("Only a push to #{MAIN_BRANCH} and a pull request can build or release: no build.")
       commit = run.call([ "git", "rev-parse", "HEAD" ])
       mode = "none"
+      build_commit = commit
     else
       commit = Actions.read_environment("HEAD_SHA")
       mode = if check_only
@@ -200,6 +204,7 @@ module FindVersion
       # The checkout of a pull request is its merge with the base branch: the build uses these
       # files, and HEAD^1 is the base branch.
       mode = filter_check(changed_files(run: run), IMAGE_FILES + parse_globs(ENV.fetch("PATHS", ""))) if mode == "check" && ENV["FILTER"] != "false"
+      build_commit = run.call([ "git", "rev-parse", "HEAD" ])
     end
 
     target = find_build_target(mode, image: ENV.fetch("IMAGE", ""), candidate: ENV.fetch("CANDIDATE", ""))
@@ -208,6 +213,7 @@ module FindVersion
       "mode" => mode,
       "version" => version,
       "commit" => commit,
+      "build-commit" => build_commit,
       "package" => target.package,
       "push" => target.push
     )

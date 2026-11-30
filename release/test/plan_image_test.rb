@@ -102,11 +102,12 @@ class PlanImageTest < Minitest::Test
     @build
   end
 
-  def test_release_pull_request_with_no_candidate_builds
+  def test_release_pull_request_with_no_candidate_builds_with_no_warning
     @runner.respond(PULL, HEAD_SHA)
     @runner.fail(INSPECT, "ERROR: #{CANDIDATE_IMAGE}: not found")
 
     assert build_candidate?
+    refute_includes @output, "::warning::"
   end
 
   def test_release_pull_request_with_a_candidate_of_the_key_builds_nothing
@@ -123,21 +124,6 @@ class PlanImageTest < Minitest::Test
 
     assert build_candidate?
     assert_includes @output, "::warning::The registry did not give #{CANDIDATE_IMAGE}"
-  end
-
-  def test_candidate_that_does_not_exist_gives_no_warning
-    @runner.respond(PULL, HEAD_SHA)
-    @runner.fail(INSPECT, "ERROR: #{CANDIDATE_IMAGE}: not found")
-
-    assert build_candidate?
-    refute_includes @output, "::warning::"
-  end
-
-  def test_release_pull_request_with_a_newer_commit_builds_nothing
-    @runner.respond(PULL, "f0e1d2")
-
-    refute build_candidate?
-    assert_empty @runner.calls_with(INSPECT)
   end
 
   def test_files_that_always_stay_in_the_key

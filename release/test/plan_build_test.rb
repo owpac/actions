@@ -114,13 +114,6 @@ class PlanBuildTest < Minitest::Test
     refute build_candidate?
   end
 
-  def test_release_pull_request_with_a_newer_commit_builds_nothing
-    @runner.respond(PULL, "f0e1d2")
-
-    refute build_candidate?
-    assert_empty @runner.calls_with(ARTIFACTS)
-  end
-
   def test_build_action_with_an_action_yml_passes
     PlanBuild.check_build_action(HEAD_SHA, ".github/actions/release-build", run: @runner)
 
