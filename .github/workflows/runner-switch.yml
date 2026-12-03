@@ -9,7 +9,8 @@
 #   - switch: after a run of the project that failed, the job reads the failed jobs that GitHub did
 #     not start (no runner and no step), and their annotations. A step cannot start the switch with
 #     a false annotation. If GitHub refused Linux jobs for the billing, the job writes RUNNER_X64
-#     and RUNNER_ARM64, then runs the failed jobs again: the new attempt reads the new variables.
+#     and RUNNER_ARM64, then runs the refused jobs again: the new attempt reads the new variables.
+#     runner_switch.rb tells when the jobs that failed for another reason also run again.
 #   - probe: while the variables exist, after each other run of the project, a job on a runner of
 #     GitHub. During the block, GitHub refuses it: the job costs nothing, and continue-on-error
 #     keeps the run in success (no e-mail). The checks of a run of workflow_run are not in the
@@ -21,7 +22,7 @@
 #
 # The jobs switch and return run on the input runner-x64: GitHub refuses its own runners during the
 # block. The token of the GitHub App writes the variables: GITHUB_TOKEN cannot write them.
-# GITHUB_TOKEN reads the jobs and their annotations, and runs the failed jobs again.
+# GITHUB_TOKEN reads the jobs and their annotations, and runs the jobs again.
 #
 # The README of owpac/actions gives the workflow of the project, its permissions and the limits.
 name: runner-switch
@@ -63,7 +64,7 @@ jobs:
     runs-on: ${{ inputs.runner-x64 }}
     timeout-minutes: 5
     permissions:
-      # Read the jobs, and run the failed jobs again.
+      # Read the jobs, and run the jobs again.
       actions: write
       # Read the annotations of the jobs.
       checks: read
@@ -119,13 +120,22 @@ jobs:
           SWITCH_RUNNER_X64: ${{ inputs.runner-x64 }}
           SWITCH_RUNNER_ARM64: ${{ inputs.runner-arm64 }}
         run: ruby .owpac-actions/runner/scripts/write_runner_variables.rb
-      - name: Run the failed jobs again
-        if: steps.decide.outputs.rerun == 'true'
+      # failed-jobs runs all the failed jobs again. job runs only one job and its dependent jobs again:
+      # the API accepts only one job for each attempt.
+      - name: Run the refused jobs again
+        if: steps.decide.outputs.rerun != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
-        run: gh api --method POST "repos/$REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
+          RERUN: ${{ steps.decide.outputs.rerun }}
+          RERUN_JOB_ID: ${{ steps.decide.outputs.rerun-job-id }}
+        run: |
+          case "$RERUN" in
+            failed-jobs) gh api --method POST "repos/$REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs" ;;
+            job) gh api --method POST "repos/$REPOSITORY/actions/jobs/$RERUN_JOB_ID/rerun" ;;
+            *) echo "::error::The output rerun is \"$RERUN\": give none, failed-jobs or job."; exit 1 ;;
+          esac
 
   # The vars context gives the variables of the repository of the project. The job does not run
   # after a run of the project that failed: the job switch reads this run.
