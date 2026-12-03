@@ -2,6 +2,12 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
+## [v2026.12.2](https://github.com/owpac/actions/releases/tag/2026.12.2)
+
+### Bug fixes
+
+- **runner:** read the other billing texts, and run only the refused jobs again ([#17](https://github.com/owpac/actions/pull/17))
+
 ## [v2026.12.1](https://github.com/owpac/actions/releases/tag/2026.12.1)
 
 ### Bug fixes
