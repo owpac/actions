@@ -1,6 +1,6 @@
 # owpac/actions
 
-Reusable GitHub Actions workflows for the releases of a project, and for the runners of its jobs. One update of this repository serves all the projects that call it.
+Reusable GitHub Actions workflows for the releases of a project, and for the runners of its jobs, and an action that installs apt packages with a cache and a time limit. One update of this repository serves all the projects that call it.
 
 The workflows give these releases:
 
@@ -10,15 +10,18 @@ The workflows give these releases:
 - A Rails project gets a Docker image for `linux/amd64` and `linux/arm64` in GHCR, `ghcr.io/<owner>/<repository>:<version>` and `:latest`.
 - A project with files, for example a firmware or binaries, gets a GitHub release with these files.
 
-| Workflow | Use |
-|----------|-----|
+| Workflow or action | Use |
+|--------------------|-----|
 | [`release-pr.yml`](.github/workflows/release-pr.yml) | Opens and updates the pull request `chore: release YYYY.M.N`. |
 | [`release-merge.yml`](.github/workflows/release-merge.yml) | Merges the release pull request, if all its checks pass. |
 | [`release-docker.yml`](.github/workflows/release-docker.yml) | Builds, starts and releases the Docker image of a Rails project, with PostgreSQL or SQLite. |
 | [`release-files.yml`](.github/workflows/release-files.yml) | Builds the files of a project with its own build action, then releases the same files. See [Release files](#release-files). |
 | [`runner-switch.yml`](.github/workflows/runner-switch.yml) | Moves the Linux jobs of a private project to Ubicloud when GitHub refuses them for the billing, then back to GitHub. See [Switch the runners when GitHub refuses the jobs](#switch-the-runners-when-github-refuses-the-jobs). |
+| [`apt-install`](apt-install/action.yml) | Installs apt packages in a job of a project, with a cache, a time limit and new attempts for each download. See [Install apt packages](#install-apt-packages). |
 
 The Ruby scripts of [`release/scripts`](release/scripts) and [`runner/scripts`](runner/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow. [`release/README.md`](release/README.md) tells how the jobs and the scripts work.
+
+The action `apt-install` uses a bash script: it runs in the jobs of the projects, before the installation of Ruby.
 
 ## How a release works
 
@@ -661,6 +664,66 @@ To stop the switch, remove the workflow `runner-switch.yml` of the project, then
 - If GitHub also refuses the runners of the switch, the job `switch` fails with an error.
 - Each run of the project gives a run of `runner-switch.yml` in the Actions tab. With no variables and no refused job, all its jobs are skipped.
 
+## Install apt packages
+
+The action [`apt-install`](apt-install/action.yml) installs apt packages with a cache, a time limit and new attempts for each download. It corrects 2 incidents in the jobs of a project:
+
+- 2026-11-30: `apt-get update` stayed blocked for more than 7 minutes, two times. The time limit of apt for each connection (30 s) operated, but apt stayed blocked after it.
+- 2026-12-04: `apt-get update` took 1 s, but the download of the packages (73 MB) ran at approximately 50 kB/s, two times, until the limit of the job. At the same time, another job of the same run downloaded the same files from the same mirror in 1 s.
+
+A time limit and new attempts stop a blocked download. They do not correct a slow network path: only the cache does. The method:
+
+1. `apt-get update` runs under `timeout`. After an error or the time limit, a new attempt starts. The option `APT::Update::Error-Mode=any` gives an error for a list that does not download: without it, apt gives a warning and the exit code 0. After the last attempt, the action continues with the lists that the runner has, like apt with no option: the source with the error can be a source that the packages do not need.
+2. `apt-get install --print-uris` gives the files that the packages need. Their names, sizes and hashes give the key of the cache: a new version of a package gives a new key.
+3. `actions/cache` restores the files of the key, or else the files of the last key of the same system. The action gives `SEGMENT_DOWNLOAD_TIMEOUT_MINS=2` to `actions/cache`: its documentation says that a blocked part of the restore then stops after 2 minutes. If the restore fails, the action downloads all the files.
+4. `apt-get install --download-only` downloads only the files that are not in the cache, or that have another size or hash, with the same time limit and attempts. A new attempt continues the partial downloads. If all the attempts fail, the action fails.
+5. `apt-get install --no-download --no-install-recommends` installs the packages from the files. If a file is missing, the command fails: it does not download it.
+6. If the cache did not have the key, `actions/cache` saves the files of the packages.
+
+There is a pause of 5 s, then 10 s, between the attempts. If another apt process holds the lock of dpkg, the commands that install wait for it, 60 s at most. `apt-get update` does not wait for the lock of the lists: the pause before a new attempt gives the time for the other process to complete.
+
+The cache of GitHub is a different service from the mirrors of Ubuntu. A pull request reads the caches of its branch and of the default branch. Thus the first run on `main` after a new version of a package saves the cache for the pull requests.
+
+The cache does not correct these cases:
+
+- The first run of a new key downloads all the files from the mirror. On a slow network path, this run fails at the limit of the step.
+- Each system has its own key: Ubuntu 24.04 and Ubuntu 26.04, x64 and arm64. A job that moves to another runner, for example with [`runner-switch.yml`](#switch-the-runners-when-github-refuses-the-jobs), can start with an empty cache.
+- Other steps that download apt packages do not use the cache. For example, `playwright install --with-deps` runs `apt-get update` and `apt-get install` itself. To put these packages in the cache, give them to `packages`, then remove `--with-deps`.
+
+The step of a project:
+
+```yaml
+jobs:
+  test:
+    runs-on: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - name: Install packages
+        uses: owpac/actions/apt-install@<commit of the tag> # <version>
+        timeout-minutes: 6
+        with:
+          packages: libvips42 ffmpeg
+```
+
+- Pin the commit of a release tag, as for the workflows (see [Pin a release of owpac/actions](#pin-a-release-of-owpacactions)).
+- Give `timeout-minutes` to the step. The action has no time limit for all its attempts, and a step of a composite action cannot have `timeout-minutes`. With the default inputs, the 3 attempts of a command take 4 minutes at most: 3 times 70 s (60 s, then KILL 10 s later), and 15 s of pause. The action has 2 commands that download (the lists, then the files) and a restore of the cache (2 minutes at most). A shorter step limit stops the last attempts: the job then fails sooner.
+- Give `timeout-minutes` to the other slow steps, for example `ruby/setup-ruby` and the installation of a browser. `playwright install --with-deps` also runs `apt-get update` and downloads packages, with no cache and no new attempt.
+- Give `timeout-minutes` to each job, approximately 2 to 3 times its longest normal duration. The default value of GitHub is 360 minutes.
+- The job needs no permission for the cache.
+
+| Input | Default | Use |
+|-------|---------|-----|
+| `packages` | required | The apt packages, separated by spaces or new lines. |
+| `attempts` | `3` | The maximum number of attempts of each download: the lists, then the files of the packages. |
+| `attempt-timeout-seconds` | `60` | The time limit of each attempt, in seconds. |
+
+| Output | Use |
+|--------|-----|
+| `cache-hit` | `true` if the cache had the key of the files of the packages. |
+| `downloaded-files` | The number of files that apt downloaded from the mirror: `0` with a full cache. |
+
+The runner must have apt, and root or `sudo` with no password: the Ubuntu runners of GitHub and of Ubicloud have them. The action keeps the files in `/var/cache/apt-install`.
+
 ## The compatibility of the inputs
 
 The projects pin a commit of owpac/actions. Thus a project gets a change only when it updates its pin. Obey these rules for each change of an input:
@@ -686,9 +749,11 @@ docker run --rm -v "$PWD:/w:ro" -w /w/runner ruby:3.2 ruby -e 'Dir.glob("test/*_
 bundle exec rubocop
 # The lint of the workflows, with the image of test.yml.
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
+# The lint of the script of apt-install, with the shellcheck of the same image.
+docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck rhysd/actionlint:1.7.12 apt-install/install.sh
 ```
 
-The workflow [`test.yml`](.github/workflows/test.yml) runs these checks for each pull request. It also calls `release-docker.yml` with a minimal image ([`release/test/fixtures/docker`](release/test/fixtures/docker)): one time with PostgreSQL, one time with SQLite, with `check-only`. It calls `release-files.yml` with a minimal build action ([`release/test/fixtures/files`](release/test/fixtures/files)), with `check-only`: one time on an x64 runner and an arm64 runner, one time with the default build.
+The workflow [`test.yml`](.github/workflows/test.yml) runs these checks for each pull request. It also calls `release-docker.yml` with a minimal image ([`release/test/fixtures/docker`](release/test/fixtures/docker)): one time with PostgreSQL, one time with SQLite, with `check-only`. It calls `release-files.yml` with a minimal build action ([`release/test/fixtures/files`](release/test/fixtures/files)), with `check-only`: one time on an x64 runner and an arm64 runner, one time with the default build. It runs `apt-install` on Ubuntu 24.04 and on `ubuntu-latest`, two times on each: one time with 2 small packages, one time with a source that never answers. The second time, `apt-get update` must stop after its attempts, and the action must continue with the lists of the first time. Then a new runner of each image installs the 2 packages from the cache, with no download.
 
 owpac/actions releases itself with its own workflows: `self-release-pr.yml` and `self-release-merge.yml` call `release-pr.yml` and `release-merge.yml`. `self-release.yml` tags the release commit and publishes a GitHub release, with no image.
 

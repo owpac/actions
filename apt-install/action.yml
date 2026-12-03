@@ -1,0 +1,98 @@
+# Install apt packages with a cache, a time limit and new attempts for each download: a composite
+# action.
+#
+# 2 incidents in the jobs of a project:
+#   - 2026-11-30: apt-get update stayed blocked for more than 7 minutes. The time limit of apt for
+#     each connection (30 s) operated, but apt stayed blocked after it.
+#   - 2026-12-04: apt-get update took 1 s, but the download of the packages (73 MB) ran at
+#     approximately 50 kB/s. At the same time, another job of the same run downloaded the same
+#     files from the same mirror in 1 s. A new attempt does not correct a slow network path: only
+#     the cache does.
+#
+# The method:
+#   1. apt-get update runs under timeout, with new attempts after an error or the time limit. With
+#      APT::Update::Error-Mode=any, a list that does not download gives an error. Without this
+#      option, apt gives only a warning and the exit code 0 (apt 2.8 of Ubuntu 24.04), and no new
+#      attempt starts. After the last attempt, the action continues with the lists that the runner
+#      has, like apt with no option: the source with the error can be a source that the packages do
+#      not need, for example the source of Microsoft of the image.
+#   2. apt-get install --print-uris gives the files that the packages need. Their names, sizes and
+#      hashes give the key of the cache: a new version of a package gives a new key.
+#   3. actions/cache restores the files of the key, or else the files of the last key of the same
+#      system. With SEGMENT_DOWNLOAD_TIMEOUT_MINS, a blocked part of the restore stops after 2
+#      minutes (documentation of actions/cache). If the restore fails, the action downloads all the
+#      files.
+#   4. apt-get install --download-only downloads only the files that are not in the cache, or that
+#      have another size or hash, under timeout, with new attempts. A new attempt continues the
+#      partial downloads (HTTP Range). If all the attempts fail, the action fails.
+#   5. apt-get install --no-download installs the packages from the files, with no time limit. If a
+#      file is missing, the command fails: it does not download it.
+#   6. If the cache did not have the key, actions/cache saves the files of the packages.
+#
+# There is a pause of 5 s, then 10 s, between the attempts. apt also does 3 attempts of each file
+# (Acquire::Retries, 3 by default in apt 2.8). If another apt process holds the lock of dpkg, the
+# commands that install wait for it, 60 s at most. apt-get update does not wait for the lock of the
+# lists: the pause before a new attempt gives the time for the other process to complete.
+#
+# The action has no time limit for all the attempts: give timeout-minutes to the step of the
+# project. A step of a composite action cannot have timeout-minutes. With the default inputs, the 3
+# attempts of a command take 4 minutes at most: 3 x 70 s (60 s, then KILL 10 s later), and 15 s of
+# pause. The action has 2 commands that download (the lists, then the files) and a restore of the
+# cache (2 minutes at most).
+#
+# The script is a bash script, not a Ruby script: the action runs in the jobs of the projects,
+# before setup-ruby, and the image of the runner can have no Ruby.
+name: apt-install
+description: Install apt packages, with a cache, a time limit and new attempts for each download.
+inputs:
+  packages:
+    description: The apt packages, separated by spaces or new lines.
+    required: true
+  attempts:
+    description: The maximum number of attempts of each download (the lists, then the files of the packages).
+    default: "3"
+  attempt-timeout-seconds:
+    description: The time limit of each attempt, in seconds.
+    default: "60"
+outputs:
+  cache-hit:
+    description: true if the cache had the key of the files of the packages.
+    value: ${{ steps.restore.outputs.cache-hit == 'true' }}
+  downloaded-files:
+    description: The number of files that apt downloaded from the mirror (0 with a full cache).
+    value: ${{ steps.install.outputs.downloaded-files }}
+runs:
+  using: composite
+  steps:
+    - name: Update the lists of apt
+      id: prepare
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        ATTEMPTS: ${{ inputs.attempts }}
+        ATTEMPT_TIMEOUT_SECONDS: ${{ inputs.attempt-timeout-seconds }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh" prepare
+    - name: Restore the cache of the apt packages
+      id: restore
+      if: steps.prepare.outputs.cache-key != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+      with:
+        path: /var/cache/apt-install/*.deb
+        key: ${{ steps.prepare.outputs.cache-key }}
+        restore-keys: ${{ steps.prepare.outputs.cache-restore-key }}
+    - name: Install the apt packages
+      id: install
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        ATTEMPTS: ${{ inputs.attempts }}
+        ATTEMPT_TIMEOUT_SECONDS: ${{ inputs.attempt-timeout-seconds }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh" install
+    - name: Save the cache of the apt packages
+      if: steps.prepare.outputs.cache-key != '' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /var/cache/apt-install/*.deb
+        key: ${{ steps.prepare.outputs.cache-key }}
