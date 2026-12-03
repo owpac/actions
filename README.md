@@ -638,6 +638,8 @@ The calling job needs these permissions:
 
 The token of the GitHub App writes the variables, because `GITHUB_TOKEN` cannot write them.
 
+After a run of Dependabot, the run of `runner-switch.yml` (event `workflow_run`) gets the secrets of Actions, not the secrets of Dependabot (test of 2026-12-02). Its `GITHUB_TOKEN` has the permissions of the calling job. Thus the jobs `switch` and `return` can make the token of the App, with no secret of Dependabot.
+
 ### Switch the runners by hand
 
 - `gh workflow run runner-switch -f runners=switch` moves the Linux jobs to the runners of the switch. The probe moves them back when GitHub starts its runners.
@@ -652,7 +654,6 @@ To stop the switch, remove the workflow `runner-switch.yml` of the project, then
 - The jobs on other runners of GitHub, for example macOS, stay on GitHub: the switch does not move them.
 - If GitHub also refuses the runners of the switch, the job `switch` fails with an error.
 - Each run of the project gives a run of `runner-switch.yml` in the Actions tab. With no variables and no refused job, all its jobs are skipped.
-- The GitHub docs do not tell if a run after a run of Dependabot (`workflow_run`) gets the secrets. If not, the token of the App is not available for the jobs `switch` and `return`: the next run of a person moves the jobs.
 
 ## The compatibility of the inputs
 
