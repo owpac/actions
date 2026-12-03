@@ -6,9 +6,10 @@
 # GitHub as default: runs-on: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}. This workflow writes or
 # deletes these variables. With no variables, the project uses the runners of GitHub.
 #
-#   - switch: after a run of the project that failed, the job reads the annotations of the failed
-#     jobs. If GitHub refused Linux jobs for the billing, the job writes RUNNER_X64 and
-#     RUNNER_ARM64, then runs the failed jobs again: the new attempt reads the new variables.
+#   - switch: after a run of the project that failed, the job reads the failed jobs that GitHub did
+#     not start (no runner and no step), and their annotations. A step cannot start the switch with
+#     a false annotation. If GitHub refused Linux jobs for the billing, the job writes RUNNER_X64
+#     and RUNNER_ARM64, then runs the failed jobs again: the new attempt reads the new variables.
 #   - probe: while the variables exist, after each other run of the project, a job on a runner of
 #     GitHub. During the block, GitHub refuses it: the job costs nothing, and continue-on-error
 #     keeps the run in success (no e-mail). The checks of a run of workflow_run are not in the

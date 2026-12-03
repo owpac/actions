@@ -3,6 +3,10 @@
 # GitHub does not start a refused job: the job has the conclusion failure, no runner and no step.
 # Its check run has an annotation that gives the reason (test of 2026-11-29). The id of a job is
 # also the id of its check run.
+#
+# A step of a job that GitHub started can write the same text in an annotation (::error::). Thus a
+# job is refused only if GitHub did not start it, and if an annotation contains the text of GitHub.
+# A job with a runner or a step is never refused.
 require "json"
 require_relative "../../release/scripts/actions"
 
@@ -17,21 +21,36 @@ module RefusedJobs
 
   module_function
 
-  # True if the annotations of a job give a refusal for the billing.
-  def billing_refusal?(annotations)
-    BILLING_MESSAGES.any? { |message| annotations.include?(message) }
+  # True if an annotation of a job contains the text of a refusal for the billing. messages: the
+  # messages of the annotations, one string for each annotation.
+  def billing_refusal?(messages)
+    messages.any? { |message| BILLING_MESSAGES.any? { |text| message.include?(text) } }
   end
 
-  # The failed jobs of the last attempt of the run, with their annotations.
+  # True if GitHub started the job: the job has a runner or a step. data: a job of the API, with
+  # runner_name (empty or null if no runner) and the number of steps.
+  def started?(data)
+    !data["runner_name"].to_s.empty? || data.fetch("steps").positive?
+  end
+
+  # The messages of the annotations of a check run. @json keeps a message with a new line as one
+  # line of the output. An annotation with no message gives an empty string.
+  def read_annotations(run:, repository:, check_run_id:)
+    output = run.call([ "gh", "api", "--paginate", "repos/#{repository}/check-runs/#{check_run_id}/annotations", "--jq", '.[].message // "" | @json' ])
+    output.lines.map { |line| JSON.parse(line) }
+  end
+
+  # The failed jobs of the last attempt of the run. The script reads the annotations only of the
+  # jobs that GitHub did not start.
   def read_failed_jobs(run:, repository:, run_id:)
     jobs = run.call([
       "gh", "api", "--paginate", "repos/#{repository}/actions/runs/#{run_id}/jobs?filter=latest&per_page=100",
-      "--jq", '.jobs[] | select(.conclusion == "failure") | {id, name, labels}'
+      "--jq", '.jobs[] | select(.conclusion == "failure") | {id, name, labels, runner_name, steps: (.steps // [] | length)}'
     ])
     jobs.lines.map do |line|
       data = JSON.parse(line)
-      annotations = run.call([ "gh", "api", "--paginate", "repos/#{repository}/check-runs/#{data.fetch("id")}/annotations", "--jq", ".[].message" ])
-      Job.new(id: data.fetch("id"), name: data.fetch("name"), labels: data.fetch("labels"), refused: billing_refusal?(annotations))
+      refused = !started?(data) && billing_refusal?(read_annotations(run: run, repository: repository, check_run_id: data.fetch("id")))
+      Job.new(id: data.fetch("id"), name: data.fetch("name"), labels: data.fetch("labels"), refused: refused)
     end
   end
 

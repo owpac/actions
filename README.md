@@ -562,6 +562,8 @@ A run of a push to `main` uses the workflow and the inputs of the pushed commit.
 
 GitHub refuses the jobs of the private repositories when the billing of the account blocks them, for example when the account reaches its spending limit. GitHub does not start these jobs: they fail with the annotation "The job was not started because recent account payments have failed or your spending limit needs to be increased". GitHub does not block the public repositories. During a block, GitHub started the jobs on the runners of Ubicloud (test of 2026-11-29).
 
+`runner-switch.yml` counts a job as refused only if GitHub did not start it: the job has no runner and no step. Also, an annotation of the job must contain this text. A step can write the same text in an annotation (`::error::`), also in a pull request of a fork. This annotation does not start the switch.
+
 [`runner-switch.yml`](.github/workflows/runner-switch.yml) moves the Linux jobs of a project to the runners of Ubicloud during the block, then back to the runners of GitHub:
 
 1. GitHub refuses the Linux jobs of a run, and the run fails. `runner-switch.yml` writes the repository variables `RUNNER_X64` and `RUNNER_ARM64`, then runs the failed jobs again. The new attempt runs on Ubicloud.
@@ -636,6 +638,8 @@ The calling job needs these permissions:
 
 The token of the GitHub App writes the variables, because `GITHUB_TOKEN` cannot write them.
 
+After a run of Dependabot, the run of `runner-switch.yml` (event `workflow_run`) gets the secrets of Actions, not the secrets of Dependabot (test of 2026-12-02). Its `GITHUB_TOKEN` has the permissions of the calling job. Thus the jobs `switch` and `return` can make the token of the App, with no secret of Dependabot.
+
 ### Switch the runners by hand
 
 - `gh workflow run runner-switch -f runners=switch` moves the Linux jobs to the runners of the switch. The probe moves them back when GitHub starts its runners.
@@ -650,7 +654,6 @@ To stop the switch, remove the workflow `runner-switch.yml` of the project, then
 - The jobs on other runners of GitHub, for example macOS, stay on GitHub: the switch does not move them.
 - If GitHub also refuses the runners of the switch, the job `switch` fails with an error.
 - Each run of the project gives a run of `runner-switch.yml` in the Actions tab. With no variables and no refused job, all its jobs are skipped.
-- The GitHub docs do not tell if a run after a run of Dependabot (`workflow_run`) gets the secrets. If not, the token of the App is not available for the jobs `switch` and `return`: the next run of a person moves the jobs.
 
 ## The compatibility of the inputs
 
