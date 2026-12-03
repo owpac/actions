@@ -22,6 +22,12 @@ class RefusedJobsTest < Minitest::Test
     assert RefusedJobs.billing_refusal?([ "Process completed with exit code 1.", BILLING_ANNOTATION ])
   end
 
+  # The texts of other accounts: GitHub discussions and issues (2026).
+  def test_locked_account_and_budget_annotations_are_refusals
+    assert RefusedJobs.billing_refusal?([ "The job was not started because your account is locked due to a billing issue." ])
+    assert RefusedJobs.billing_refusal?([ "The job was not started because an Actions budget is preventing further use." ])
+  end
+
   def test_other_annotation_is_not_a_refusal
     refute RefusedJobs.billing_refusal?([ "Process completed with exit code 1." ])
     refute RefusedJobs.billing_refusal?([ "" ])
@@ -47,31 +53,37 @@ class RefusedJobsTest < Minitest::Test
   def test_read_failed_jobs
     runner = FakeRunner.new
     jobs = [
-      { "id" => 11, "name" => "CI / test", "labels" => [ "ubuntu-24.04" ], "runner_name" => "", "steps" => 0 },
-      { "id" => 12, "name" => "lint", "labels" => [ "ubuntu-latest" ], "runner_name" => nil, "steps" => 0 }
+      { "id" => 11, "name" => "CI / test", "labels" => [ "ubuntu-24.04" ], "conclusion" => "failure", "runner_name" => "", "steps" => 0 },
+      { "id" => 12, "name" => "lint", "labels" => [ "ubuntu-latest" ], "conclusion" => "failure", "runner_name" => nil, "steps" => 0 },
+      { "id" => 14, "name" => "scan", "labels" => [ "ubuntu-latest" ], "conclusion" => "failure", "runner_name" => "", "steps" => 0 },
+      { "id" => 15, "name" => "test (b)", "labels" => [ "ubuntu-latest" ], "conclusion" => "cancelled", "runner_name" => nil, "steps" => 0 }
     ]
     runner.respond(JOBS_COMMAND, jobs.map { |data| JSON.generate(data) }.join("\n"))
     runner.respond(annotations_command(11), annotations_output(BILLING_ANNOTATION))
     runner.respond(annotations_command(12), annotations_output("The job exceeded the maximum time limit."))
+    runner.respond(annotations_command(14), annotations_output("The job was not started because of a new reason."))
 
     failed_jobs = RefusedJobs.read_failed_jobs(run: runner, repository: REPOSITORY, run_id: "7")
 
     assert_equal [
-      RefusedJobs::Job.new(id: 11, name: "CI / test", labels: [ "ubuntu-24.04" ], refused: true),
-      RefusedJobs::Job.new(id: 12, name: "lint", labels: [ "ubuntu-latest" ], refused: false)
+      RefusedJobs::Job.new(id: 11, name: "CI / test", labels: [ "ubuntu-24.04" ], refused: true, other_refusal: nil, cancelled: false),
+      RefusedJobs::Job.new(id: 12, name: "lint", labels: [ "ubuntu-latest" ], refused: false, other_refusal: nil, cancelled: false),
+      RefusedJobs::Job.new(id: 14, name: "scan", labels: [ "ubuntu-latest" ], refused: false, other_refusal: "The job was not started because of a new reason.", cancelled: false),
+      RefusedJobs::Job.new(id: 15, name: "test (b)", labels: [ "ubuntu-latest" ], refused: false, other_refusal: nil, cancelled: true)
     ], failed_jobs
+    assert_empty runner.calls_with(annotations_command(15))
   end
 
   # A step can write the text of GitHub in an annotation: ::error::The job was not started because...
   def test_started_job_with_the_billing_text_is_not_refused
     runner = FakeRunner.new
-    jobs = [ { "id" => 13, "name" => "test", "labels" => [ "ubuntu-24.04" ], "runner_name" => "runner-1", "steps" => 5 } ]
+    jobs = [ { "id" => 13, "name" => "test", "labels" => [ "ubuntu-24.04" ], "conclusion" => "failure", "runner_name" => "runner-1", "steps" => 5 } ]
     runner.respond(JOBS_COMMAND, jobs.map { |data| JSON.generate(data) }.join("\n"))
     runner.respond(annotations_command(13), annotations_output(BILLING_ANNOTATION))
 
     failed_jobs = RefusedJobs.read_failed_jobs(run: runner, repository: REPOSITORY, run_id: "7")
 
-    assert_equal [ RefusedJobs::Job.new(id: 13, name: "test", labels: [ "ubuntu-24.04" ], refused: false) ], failed_jobs
+    assert_equal [ RefusedJobs::Job.new(id: 13, name: "test", labels: [ "ubuntu-24.04" ], refused: false, other_refusal: nil, cancelled: false) ], failed_jobs
     assert_empty runner.calls_with(annotations_command(13))
   end
 end
