@@ -2,6 +2,12 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
+## [v2026.12.1](https://github.com/owpac/actions/releases/tag/2026.12.1)
+
+### Bug fixes
+
+- **runner:** count only the jobs that GitHub did not start as refused ([#15](https://github.com/owpac/actions/pull/15))
+
 ## [v2026.11.7](https://github.com/owpac/actions/releases/tag/2026.11.7)
 
 ### Features
