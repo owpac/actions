@@ -77,10 +77,12 @@ class RunnerSwitchTest < Minitest::Test
   def test_examine_run_reads_the_attempt_the_failed_jobs_and_their_annotations
     runner = FakeRunner.new
     runner.respond([ "gh", "api", "repos/#{REPOSITORY}/actions/runs/7" ], "1")
-    jobs = [ { "id" => 11, "name" => "CI / test", "labels" => [ "ubuntu-24.04" ] }, { "id" => 12, "name" => "lint", "labels" => [ "ubuntu-24.04" ] } ]
+    jobs = [
+      { "id" => 11, "name" => "CI / test", "labels" => [ "ubuntu-24.04" ], "runner_name" => "", "steps" => 0 },
+      { "id" => 12, "name" => "lint", "labels" => [ "ubuntu-24.04" ], "runner_name" => "runner-1", "steps" => 3 }
+    ]
     runner.respond([ "gh", "api", "--paginate", "repos/#{REPOSITORY}/actions/runs/7/jobs?filter=latest&per_page=100" ], jobs.map { |data| JSON.generate(data) }.join("\n"))
-    runner.respond([ "gh", "api", "--paginate", "repos/#{REPOSITORY}/check-runs/11/annotations" ], BILLING_ANNOTATION)
-    runner.respond([ "gh", "api", "--paginate", "repos/#{REPOSITORY}/check-runs/12/annotations" ], "Process completed with exit code 1.")
+    runner.respond([ "gh", "api", "--paginate", "repos/#{REPOSITORY}/check-runs/11/annotations" ], JSON.generate(BILLING_ANNOTATION))
 
     result = RunnerSwitch.examine_run(run: runner, repository: REPOSITORY, run_id: "7", switch_labels: SWITCH_LABELS)
 

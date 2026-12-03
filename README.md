@@ -562,6 +562,8 @@ A run of a push to `main` uses the workflow and the inputs of the pushed commit.
 
 GitHub refuses the jobs of the private repositories when the billing of the account blocks them, for example when the account reaches its spending limit. GitHub does not start these jobs: they fail with the annotation "The job was not started because recent account payments have failed or your spending limit needs to be increased". GitHub does not block the public repositories. During a block, GitHub started the jobs on the runners of Ubicloud (test of 2026-11-29).
 
+`runner-switch.yml` counts a job as refused only if GitHub did not start it: the job has no runner and no step. Also, an annotation of the job must contain this text. A step can write the same text in an annotation (`::error::`), also in a pull request of a fork. This annotation does not start the switch.
+
 [`runner-switch.yml`](.github/workflows/runner-switch.yml) moves the Linux jobs of a project to the runners of Ubicloud during the block, then back to the runners of GitHub:
 
 1. GitHub refuses the Linux jobs of a run, and the run fails. `runner-switch.yml` writes the repository variables `RUNNER_X64` and `RUNNER_ARM64`, then runs the failed jobs again. The new attempt runs on Ubicloud.
