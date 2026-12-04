@@ -1,5 +1,5 @@
-# The style of the Rails projects (rubocop-rails-omakase). The scripts (release/ and runner/) run
-# with the Ruby of the runners (3.2), not with the Ruby of mise.toml.
+# The style of the Rails projects (rubocop-rails-omakase). The scripts (release/, runner/ and
+# apt-install/) run with the Ruby of the runners (3.2), not with the Ruby of mise.toml.
 inherit_gem: { rubocop-rails-omakase: rubocop.yml }
 
 AllCops:

@@ -19,9 +19,7 @@ The workflows give these releases:
 | [`runner-switch.yml`](.github/workflows/runner-switch.yml) | Moves the Linux jobs of a private project to Ubicloud when GitHub refuses them for the billing, then back to GitHub. See [Switch the runners when GitHub refuses the jobs](#switch-the-runners-when-github-refuses-the-jobs). |
 | [`apt-install`](apt-install/action.yml) | Installs apt packages in a job of a project, with a cache, a time limit and new attempts for each download. See [Install apt packages](#install-apt-packages). |
 
-The Ruby scripts of [`release/scripts`](release/scripts) and [`runner/scripts`](runner/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow. [`release/README.md`](release/README.md) tells how the jobs and the scripts work.
-
-The action `apt-install` uses a bash script: it runs in the jobs of the projects, before the installation of Ruby.
+The Ruby scripts of [`release/scripts`](release/scripts), [`runner/scripts`](runner/scripts) and [`apt-install/scripts`](apt-install/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow. [`release/README.md`](release/README.md) tells how the jobs and the scripts work.
 
 ## How a release works
 
@@ -680,7 +678,7 @@ A time limit and new attempts stop a blocked download. They do not correct a slo
 5. `apt-get install --no-download --no-install-recommends` installs the packages from the files. If a file is missing, the command fails: it does not download it.
 6. If the cache did not have the key, `actions/cache` saves the files of the packages.
 
-There is a pause of 5 s, then 10 s, between the attempts. If another apt process holds the lock of dpkg, the commands that install wait for it, 60 s at most. `apt-get update` does not wait for the lock of the lists: the pause before a new attempt gives the time for the other process to complete.
+There is a pause of 5 s, then 10 s, between the attempts. If another apt process holds the lock of dpkg, the action waits for it, 60 s at most, before the downloads and before the installation. `apt-get update` does not wait for the lock of the lists: the pauses give approximately 15 s to the other process. After this time, the action continues with the lists that the runner has.
 
 The cache of GitHub is a different service from the mirrors of Ubuntu. A pull request reads the caches of its branch and of the default branch. Thus the first run on `main` after a new version of a package saves the cache for the pull requests.
 
@@ -706,7 +704,7 @@ jobs:
 ```
 
 - Pin the commit of a release tag, as for the workflows (see [Pin a release of owpac/actions](#pin-a-release-of-owpacactions)).
-- Give `timeout-minutes` to the step. The action has no time limit for all its attempts, and a step of a composite action cannot have `timeout-minutes`. With the default inputs, the 3 attempts of a command take 4 minutes at most: 3 times 70 s (60 s, then KILL 10 s later), and 15 s of pause. The action has 2 commands that download (the lists, then the files) and a restore of the cache (2 minutes at most). A shorter step limit stops the last attempts: the job then fails sooner.
+- Give `timeout-minutes` to the step. The action has no time limit for all its attempts, and a step of a composite action cannot have `timeout-minutes`. With the default inputs, the 3 attempts of a command take 4 minutes at most: 3 times 70 s (60 s, then KILL 10 s later), and 15 s of pause. The worst case is approximately 11 minutes: 4 minutes for the lists, 2 minutes for the restore of the cache, 1 minute for the lock of dpkg, and 4 minutes for the files. The step limit is the stop loss: a shorter limit stops the action sooner, also during its attempts.
 - Give `timeout-minutes` to the other slow steps, for example `ruby/setup-ruby` and the installation of a browser. `playwright install --with-deps` also runs `apt-get update` and downloads packages, with no cache and no new attempt.
 - Give `timeout-minutes` to each job, approximately 2 to 3 times its longest normal duration. The default value of GitHub is 360 minutes.
 - The job needs no permission for the cache.
@@ -722,7 +720,7 @@ jobs:
 | `cache-hit` | `true` if the cache had the key of the files of the packages. |
 | `downloaded-files` | The number of files that apt downloaded from the mirror: `0` with a full cache. |
 
-The runner must have apt, and root or `sudo` with no password: the Ubuntu runners of GitHub and of Ubicloud have them. The action keeps the files in `/var/cache/apt-install`.
+The runner must have apt, root or `sudo` with no password, and Ruby 3.2 or later: the Ubuntu runners of GitHub and of Ubicloud have them. The action uses the Ruby of the image of the runner: put the step before or after `ruby/setup-ruby`. A job in a container (`container:`) must have Ruby in its image. The action keeps the files in `/var/cache/apt-install`.
 
 ## The compatibility of the inputs
 
@@ -743,14 +741,13 @@ Run the checks of the CI locally:
 # template release/cliff.toml is skipped.
 docker run --rm -v "$PWD:/w:ro" -w /w/release ruby:3.2 ruby -Iscripts -Itest -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
 docker run --rm -v "$PWD:/w:ro" -w /w/runner ruby:3.2 ruby -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
+docker run --rm -v "$PWD:/w:ro" -w /w/apt-install ruby:3.2 ruby -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
 # The test of the template, with the git-cliff of mise.toml.
 (cd release && mise exec -- ruby -Iscripts -Itest test/cliff_render_test.rb)
 # The lint of the scripts, with the Ruby of mise.toml.
 bundle exec rubocop
 # The lint of the workflows, with the image of test.yml.
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
-# The lint of the script of apt-install, with the shellcheck of the same image.
-docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck rhysd/actionlint:1.7.12 apt-install/install.sh
 ```
 
 The workflow [`test.yml`](.github/workflows/test.yml) runs these checks for each pull request. It also calls `release-docker.yml` with a minimal image ([`release/test/fixtures/docker`](release/test/fixtures/docker)): one time with PostgreSQL, one time with SQLite, with `check-only`. It calls `release-files.yml` with a minimal build action ([`release/test/fixtures/files`](release/test/fixtures/files)), with `check-only`: one time on an x64 runner and an arm64 runner, one time with the default build. It runs `apt-install` on Ubuntu 24.04 and on `ubuntu-latest`, two times on each: one time with 2 small packages, one time with a source that never answers. The second time, `apt-get update` must stop after its attempts, and the action must continue with the lists of the first time. Then a new runner of each image installs the 2 packages from the cache, with no download.

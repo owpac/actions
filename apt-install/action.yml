@@ -31,17 +31,20 @@
 #
 # There is a pause of 5 s, then 10 s, between the attempts. apt also does 3 attempts of each file
 # (Acquire::Retries, 3 by default in apt 2.8). If another apt process holds the lock of dpkg, the
-# commands that install wait for it, 60 s at most. apt-get update does not wait for the lock of the
-# lists: the pause before a new attempt gives the time for the other process to complete.
+# action waits for it, 60 s at most, before the downloads and before the installation. apt-get update
+# does not wait for the lock of the lists: the pauses give approximately 15 s to the other process.
+# After this time, the action continues with the lists that the runner has.
 #
 # The action has no time limit for all the attempts: give timeout-minutes to the step of the
 # project. A step of a composite action cannot have timeout-minutes. With the default inputs, the 3
 # attempts of a command take 4 minutes at most: 3 x 70 s (60 s, then KILL 10 s later), and 15 s of
-# pause. The action has 2 commands that download (the lists, then the files) and a restore of the
-# cache (2 minutes at most).
+# pause. The worst case is approximately 11 minutes: 4 minutes for the lists, 2 minutes for the
+# restore of the cache, 1 minute for the lock of dpkg, 4 minutes for the files. The step limit of the
+# project is the stop loss: a shorter limit stops the action sooner.
 #
-# The script is a bash script, not a Ruby script: the action runs in the jobs of the projects,
-# before setup-ruby, and the image of the runner can have no Ruby.
+# The Ruby script scripts/apt_install.rb does the work. It runs with the Ruby of the image of the
+# runner (Ruby 3.2 or later), with no setup-ruby: the Ubuntu images of GitHub and of Ubicloud have
+# it. A job in a container (container:) must have Ruby in its image.
 name: apt-install
 description: Install apt packages, with a cache, a time limit and new attempts for each download.
 inputs:
@@ -71,7 +74,12 @@ runs:
         PACKAGES: ${{ inputs.packages }}
         ATTEMPTS: ${{ inputs.attempts }}
         ATTEMPT_TIMEOUT_SECONDS: ${{ inputs.attempt-timeout-seconds }}
-      run: bash "$GITHUB_ACTION_PATH/install.sh" prepare
+      run: |
+        if ! command -v ruby > /dev/null; then
+          echo "::error::apt-install needs Ruby 3.2 or later on the runner, and the image of the runner has no ruby."
+          exit 1
+        fi
+        ruby "$GITHUB_ACTION_PATH/scripts/apt_install.rb" prepare
     - name: Restore the cache of the apt packages
       id: restore
       if: steps.prepare.outputs.cache-key != ''
@@ -89,7 +97,7 @@ runs:
         PACKAGES: ${{ inputs.packages }}
         ATTEMPTS: ${{ inputs.attempts }}
         ATTEMPT_TIMEOUT_SECONDS: ${{ inputs.attempt-timeout-seconds }}
-      run: bash "$GITHUB_ACTION_PATH/install.sh" install
+      run: ruby "$GITHUB_ACTION_PATH/scripts/apt_install.rb" install
     - name: Save the cache of the apt packages
       if: steps.prepare.outputs.cache-key != '' && steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
