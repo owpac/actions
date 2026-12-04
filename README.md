@@ -294,6 +294,10 @@ The input `builds` gives one build on each line: a name, then a runner. Each bui
 - A build can run on macOS: the build jobs run no script of owpac/actions.
 - No build sees the files of the other builds. Thus `checksums-file` gives a file that the workflow writes after the builds, with the SHA-256 of all the files (the format of `sha256sum`). The release publishes it with the files.
 
+If a build fails, the other builds continue: the run shows the result of each build. The job `candidate` runs only if all the builds pass. "Re-run failed jobs" runs only the failed builds again. The job `candidate` then reads the files of the other builds from the earlier attempt. These files stay 1 day.
+
+If the earlier attempt is more than 1 day old, run all the jobs again ("Re-run all jobs").
+
 ### The cache of the build
 
 A run of a pull request reads only the caches of its pull request and of `main`. Each release opens a new release pull request, and `release-files.yml` never builds on `main`. Thus the first build of each release pull request has no cache. To keep a cache, write the same cache in a job on `main`, for example in the CI of the project.

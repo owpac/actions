@@ -269,7 +269,12 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.version.outputs.build == 'true' &&
         (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    # If a build fails, the other builds continue: the run shows the result of each build. The job
+    # candidate runs only if all the builds pass. "Re-run failed jobs" runs only the failed builds
+    # again. The job candidate then reads the files of the other builds from the earlier attempt:
+    # these files stay 1 day (retention-days of their upload).
     strategy:
+      fail-fast: false
       matrix: ${{ fromJSON(needs.version.outputs.builds) }}
     name: build ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
