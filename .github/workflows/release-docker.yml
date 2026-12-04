@@ -35,7 +35,8 @@
 #      of this key (an earlier run that failed later), the job keeps it: no copy and no build.
 #   2. The job publish tags this commit of main, creates a draft release, then publishes it.
 #      git-cliff writes the notes after the tag, from the commits between the previous release tag
-#      and this tag.
+#      and this tag. With the input release-app-client-id, a token of the App pushes the tag: see
+#      the job publish.
 #   3. The job latest gives IMAGE:latest the digest of IMAGE:<version>. Thus latest never points to
 #      a version with no tag and no release.
 #   4. The job cleanup deletes the candidate of the release and each older version. It keeps the
@@ -113,6 +114,18 @@ on:
           the older git history. Give the same value to release-pr.yml. The value changes only the first release.
         type: string
         default: ""
+      release-app-client-id:
+        description: >-
+          The client ID of the GitHub App of the releases. The job publish pushes the tag with a token of the App. Give
+          the permission Workflows to the App first: without it, the job stops at the token. A tag of the App starts the
+          workflows of the project that run on a push of a tag. Empty: the job uses GITHUB_TOKEN, and GitHub refuses
+          the tag if a commit on main after the release commit changes a workflow file.
+        type: string
+        default: ""
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: A private key of the GitHub App of the releases. Necessary with release-app-client-id.
+        required: false
 
 permissions:
   contents: read
@@ -460,11 +473,27 @@ jobs:
     permissions:
       contents: write
     steps:
-      # fetch-depth 0 also fetches the tags. git push uses the credentials of the checkout. The
-      # script reads CHANGELOG.md of the release commit, not of this checkout.
+      # GitHub refuses a new tag of GITHUB_TOKEN if a commit on main after the release commit
+      # changes a workflow file: GITHUB_TOKEN has no permission workflows. A token of the App with
+      # this permission pushes the tag in all cases. With no input release-app-client-id, the job
+      # uses GITHUB_TOKEN.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        if: inputs.release-app-client-id != ''
+        id: app-token
+        with:
+          client-id: ${{ inputs.release-app-client-id }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+      # fetch-depth 0 also fetches the tags. git push uses the credentials of the checkout: the
+      # token of the App, or GITHUB_TOKEN. gh uses GITHUB_TOKEN. The credentials stay until the end
+      # of the job: after the checkout, only the scripts of owpac/actions and git-cliff
+      # (SHA-512 checked) run. The script reads CHANGELOG.md of the release commit, not of this
+      # checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token || github.token }}
       - *load-scripts
       - *check-scripts
       # git-cliff writes the notes of the release. If it does not run, the notes use the section of

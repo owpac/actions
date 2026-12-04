@@ -83,14 +83,37 @@ module PublishRelease
     add_details(link, version: version, image: image, files: files)
   end
 
+  # The refusal of a tag of a GitHub App with no permission workflows. GitHub compares the workflow
+  # files of the tagged commit with the files of the default branch: if a commit after the release
+  # commit changes a workflow file, the tag "changes" this file. GITHUB_TOKEN cannot have this
+  # permission, and the API of the tags and of the releases gives the same refusal (test of
+  # 2026-12-04). A token of the App of the releases with this permission pushes the tag.
+  WORKFLOWS_REFUSAL = "without `workflows` permission"
+
   # Pushes the tag of the version on the release commit, if the tag is new.
   def tag_commit(version, commit, run:)
     run.call([ "git", "rev-parse", "-q", "--verify", "refs/tags/#{version}" ])
     Actions.log("The tag #{version} exists.")
   rescue Actions::CommandError
     run.call([ "git", "tag", version, commit ])
-    run.call([ "git", "push", "origin", "refs/tags/#{version}" ])
+    push_tag(version, commit, run: run)
     Actions.log("Tagged #{version}.")
+  end
+
+  # Pushes the local tag of the version. If GitHub refuses the tag because of the permission
+  # workflows, the error gives the recovery. The script stops after each error of the push.
+  def push_tag(version, commit, run:)
+    run.call([ "git", "push", "origin", "refs/tags/#{version}" ])
+  rescue Actions::CommandError => error
+    if error.stderr.include?(WORKFLOWS_REFUSAL)
+      Actions.error("GitHub refused the tag #{version}: a commit on main after the release commit changes a workflow " \
+                    "file. The token of the job has no permission workflows. Push the tag with SSH, or with a token " \
+                    "that has the scope workflow: git push origin #{commit}:refs/tags/#{version}. Then run the " \
+                    "failed jobs again. To prevent this error, give release-app-client-id and the secret " \
+                    "RELEASE_APP_PRIVATE_KEY to the workflow: see \"GitHub refuses the tag\" in the README of " \
+                    "owpac/actions.")
+    end
+    raise
   end
 
   # The state of the GitHub release of the version: :missing, :draft or :published. Raises
