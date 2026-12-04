@@ -11,7 +11,8 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # The workflows, and the action apt-install (actions/cache).
+    directories: [/, /apt-install]
     schedule:
       interval: monthly
     cooldown:

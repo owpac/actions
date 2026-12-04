@@ -1,6 +1,6 @@
-# The CI of owpac/actions, for each pull request: the tests and the lint of the scripts (release/ and
-# runner/), the lint of the workflows, and the integration tests of release-docker.yml and
-# release-files.yml.
+# The CI of owpac/actions, for each pull request: the tests and the lint of the scripts (release/,
+# runner/ and apt-install/), the lint of the workflows, and the integration tests of
+# release-docker.yml, release-files.yml and the action apt-install.
 #
 # The integration test of release-docker.yml calls release-docker.yml of this commit with a minimal
 # image (release/test/fixtures/docker): one time with PostgreSQL, one time with SQLite. check-only
@@ -11,6 +11,12 @@
 # build action (release/test/fixtures/files): one time on 2 runners (x64 and arm64) with a checksums
 # file, one time with the default build. check-only builds and joins the files, with no upload and
 # no release.
+#
+# The integration test of apt-install installs 2 small packages. Then it installs a package with
+# a source that never answers: apt-get update must stop after its 2 attempts, and the action must
+# continue with the lists of the first installation. The test runs on Ubuntu 24.04 and on
+# ubuntu-latest: the projects use the two. Then a new runner of each image installs the 2 packages
+# from the cache, with no download.
 name: test
 
 on:
@@ -42,6 +48,9 @@ jobs:
           ruby -Iscripts -Itest -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
       - name: Test the runner scripts with minitest
         working-directory: runner
+        run: ruby -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
+      - name: Test the script of apt-install with minitest
+        working-directory: apt-install
         run: ruby -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
 
   rubocop:
@@ -130,9 +139,89 @@ jobs:
         .github/workflows/test.yml
       check-only: true
 
-  # One check for the ruleset of main: the result of the 4 integration tests.
+  integration-apt-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The first run of a key saves the cache. The job integration-apt-install-cache reads it.
+      - name: Install 2 packages with apt-install
+        uses: ./apt-install
+        timeout-minutes: 5
+        with:
+          packages: |
+            sl
+            cowsay
+      - name: Check the packages
+        run: |
+          test "$(dpkg --status sl cowsay | grep --count '^Status: install ok installed$')" -eq 2
+      # A source that accepts the connections and never answers: apt-get update waits for it. The
+      # step waits until the server accepts a connection: a refused connection fails at once, with
+      # no time limit.
+      - name: Add a source that never answers
+        run: |
+          ruby -rsocket -e 'server = TCPServer.new("127.0.0.1", 8080); clients = []; loop { clients << server.accept }' &
+          timeout 10 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null; do sleep 0.2; done'
+          echo 'deb [trusted=yes] http://127.0.0.1:8080/ubuntu noble main' | sudo tee /etc/apt/sources.list.d/never-answers.list
+          echo "BLOCKED_START=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Install a package with the source that never answers
+        uses: ./apt-install
+        timeout-minutes: 3
+        with:
+          packages: fortune-mod
+          attempts: 2
+          attempt-timeout-seconds: 10
+      # 2 attempts of 10 s and a pause of 5 s: at least 25 s. The time limit of apt for each
+      # connection is 30 s, with 3 attempts of each file: without the time limit of the action, apt
+      # waits more than 120 s.
+      - name: Check that apt-get update stopped after its 2 attempts
+        run: |
+          seconds=$(( $(date +%s) - BLOCKED_START ))
+          echo "The action completed after $seconds s."
+          dpkg --status fortune-mod | grep '^Status: install ok installed$'
+          [ "$seconds" -ge 25 ] && [ "$seconds" -lt 120 ]
+
+  # A new runner installs the same packages: the cache of integration-apt-install gives all the
+  # files, and apt downloads none. If GitHub gives this job another version of the image, the
+  # packages can need other files: then run the jobs again.
+  integration-apt-install-cache:
+    needs: integration-apt-install
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install 2 packages from the cache with apt-install
+        id: cached
+        uses: ./apt-install
+        timeout-minutes: 5
+        with:
+          packages: |
+            sl
+            cowsay
+      - name: Check the packages and the cache
+        env:
+          CACHE_HIT: ${{ steps.cached.outputs.cache-hit }}
+          DOWNLOADED_FILES: ${{ steps.cached.outputs.downloaded-files }}
+        run: |
+          echo "cache-hit: $CACHE_HIT, downloaded files: $DOWNLOADED_FILES."
+          test "$(dpkg --status sl cowsay | grep --count '^Status: install ok installed$')" -eq 2
+          [ "$CACHE_HIT" = true ] && [ "$DOWNLOADED_FILES" = 0 ]
+
+  # One check for the ruleset of main: the result of the 8 integration tests.
   integration-result:
-    needs: [integration, integration-files, integration-files-default]
+    needs: [integration, integration-files, integration-files-default, integration-apt-install, integration-apt-install-cache]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -142,7 +231,11 @@ jobs:
           RESULT: ${{ needs.integration.result }}
           FILES_RESULT: ${{ needs.integration-files.result }}
           FILES_DEFAULT_RESULT: ${{ needs.integration-files-default.result }}
+          APT_INSTALL_RESULT: ${{ needs.integration-apt-install.result }}
+          APT_INSTALL_CACHE_RESULT: ${{ needs.integration-apt-install-cache.result }}
         run: |
           echo "The integration tests of release-docker.yml: $RESULT."
           echo "The integration tests of release-files.yml: $FILES_RESULT and $FILES_DEFAULT_RESULT."
-          [ "$RESULT" = success ] && [ "$FILES_RESULT" = success ] && [ "$FILES_DEFAULT_RESULT" = success ]
+          echo "The integration tests of apt-install: $APT_INSTALL_RESULT and $APT_INSTALL_CACHE_RESULT."
+          [ "$RESULT" = success ] && [ "$FILES_RESULT" = success ] && [ "$FILES_DEFAULT_RESULT" = success ] &&
+            [ "$APT_INSTALL_RESULT" = success ] && [ "$APT_INSTALL_CACHE_RESULT" = success ]
