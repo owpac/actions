@@ -2,6 +2,12 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
+## [v2026.12.3](https://github.com/owpac/actions/releases/tag/2026.12.3)
+
+### Features
+
+- add the action apt-install, with a cache, a time limit and new attempts for apt ([#19](https://github.com/owpac/actions/pull/19))
+
 ## [v2026.12.2](https://github.com/owpac/actions/releases/tag/2026.12.2)
 
 ### Bug fixes
