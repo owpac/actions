@@ -2,6 +2,12 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
+## [v2026.12.5](https://github.com/owpac/actions/releases/tag/2026.12.5)
+
+### Bug fixes
+
+- **release:** continue the other builds of release-files.yml if a build fails ([#24](https://github.com/owpac/actions/pull/24))
+
 ## [v2026.12.4](https://github.com/owpac/actions/releases/tag/2026.12.4)
 
 ### Bug fixes
