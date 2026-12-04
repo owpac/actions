@@ -2,6 +2,16 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
+## [v2026.12.4](https://github.com/owpac/actions/releases/tag/2026.12.4)
+
+### Bug fixes
+
+- **release:** push the tag with a token of the App, with the permission workflows ([#22](https://github.com/owpac/actions/pull/22))
+
+### Other
+
+- **deps:** bump the actions group across 1 directory with 2 updates ([#21](https://github.com/owpac/actions/pull/21))
+
 ## [v2026.12.3](https://github.com/owpac/actions/releases/tag/2026.12.3)
 
 ### Features
