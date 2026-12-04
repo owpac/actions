@@ -50,10 +50,22 @@ jobs:
     permissions:
       contents: write
     steps:
-      # fetch-depth 0 also fetches the tags. git push uses the credentials of the checkout.
+      # GitHub refuses a new tag of GITHUB_TOKEN if a commit on main after the release commit
+      # changes a workflow file: GITHUB_TOKEN has no permission workflows. A token of the App with
+      # this permission pushes the tag in all cases (see release-docker.yml).
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+      # fetch-depth 0 also fetches the tags. git push uses the credentials of the checkout: the
+      # token of the App. gh uses GITHUB_TOKEN.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
       # git-cliff writes the notes of the release. If it does not run, the notes use the section of
       # CHANGELOG.md: an error of its install must not stop the release.
       - name: Install git-cliff

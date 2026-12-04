@@ -40,7 +40,7 @@ To stop the releases, convert the release pull request to a draft. `release-merg
 
 ### Prepare the project
 
-1. Install a GitHub App on the repository, with the permissions Contents (read and write) and Pull requests (read and write). A pull request or a merge of `GITHUB_TOKEN` starts no workflow: the App is necessary.
+1. Install a GitHub App on the repository, with the permissions Contents (read and write), Pull requests (read and write) and Workflows (read and write). A pull request or a merge of `GITHUB_TOKEN` starts no workflow: the App is necessary. The release workflow pushes the tag with the permission Workflows: see [GitHub refuses the tag](#github-refuses-the-tag).
 2. Add the repository variable `RELEASE_APP_CLIENT_ID`: the client ID of the App.
 3. Add the repository secret `RELEASE_APP_PRIVATE_KEY`: a private key of the App.
 4. Write `0.0.0` in `VERSION`.
@@ -133,6 +133,7 @@ jobs:
       pull-requests: write
     with:
       database: postgres
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
       runner-arm64: ${{ vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
       container-environment: |
@@ -140,13 +141,18 @@ jobs:
         RAILS_LOG_TO_STDOUT=true
         BASE_URL=http://localhost:3000
         SECRET_KEY_BASE=<random>
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 ```
+
+Before you give `release-app-client-id` to the release workflow, give the permission Workflows (read and write) to the App, and accept it in each installation. Without this permission, each release stops at the token of the App. With no `release-app-client-id`, the release uses `GITHUB_TOKEN`: see [GitHub refuses the tag](#github-refuses-the-tag).
 
 For a Rails project with SQLite, change the block `with`:
 
 ```yaml
     with:
       database: sqlite
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
       runner-arm64: ${{ vars.RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
       container-environment: |
@@ -247,7 +253,10 @@ jobs:
         docs/
       manual-test: true
       check-pull-requests: false
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 ```
 
 The block `with` of `.github/workflows/release-pr.yml` of the project gets 2 more inputs:
@@ -330,7 +339,7 @@ The input `version-files` of `release-pr.yml` writes the version in other files,
 
 ### release-docker.yml
 
-| Input | Default | Use |
+| Input or secret | Default | Use |
 |-------|---------|-----|
 | `database` | required | `postgres` or `sqlite`. `postgres` starts a PostgreSQL service for the start test. |
 | `container-environment` | empty | The other variables of the container for the start test, one `KEY=value` on each line. |
@@ -343,12 +352,14 @@ The input `version-files` of `release-pr.yml` writes the version in other files,
 | `manual-test` | `false` | Converts the release pull request to a draft before each new build. Give the same value to `release-pr.yml`. See [Test the candidate before the merge](#test-the-candidate-before-the-merge). |
 | `check-only` | `false` | Builds and starts the image with no push and no release. For the tests of owpac/actions. |
 | `first-release-after-sha` | empty | A full commit SHA: the notes of the first release list only the commits after it. See [The first release](#the-first-release). |
+| `release-app-client-id` | empty | The client ID of the GitHub App, with the permission Workflows. The job `publish` pushes the tag with a token of the App. See [GitHub refuses the tag](#github-refuses-the-tag). |
+| secret `RELEASE_APP_PRIVATE_KEY` | empty | A private key of the GitHub App. Necessary with `release-app-client-id`. |
 
-`release-docker.yml` has no secret: it uses `GITHUB_TOKEN`.
+With no `release-app-client-id`, `release-docker.yml` uses only `GITHUB_TOKEN`.
 
 ### release-files.yml
 
-| Input | Default | Use |
+| Input or secret | Default | Use |
 |-------|---------|-----|
 | `files` | required | The names of the files of the release, one on each line. Together, the builds give exactly these files. |
 | `build-action` | `.github/actions/release-build` | The folder of the build action of the project. See [The build action](#the-build-action). |
@@ -364,8 +375,10 @@ The input `version-files` of `release-pr.yml` writes the version in other files,
 | `runner-x64` | `ubuntu-24.04` | The runner of the jobs that run the scripts. |
 | `check-only` | `false` | Builds the files with no upload and no release. For the tests of owpac/actions. |
 | `first-release-after-sha` | empty | A full commit SHA: the notes of the first release list only the commits after it. See [The first release](#the-first-release). |
+| `release-app-client-id` | empty | The client ID of the GitHub App, with the permission Workflows. The job `release` pushes the tag with a token of the App. See [GitHub refuses the tag](#github-refuses-the-tag). |
+| secret `RELEASE_APP_PRIVATE_KEY` | empty | A private key of the GitHub App. Necessary with `release-app-client-id`. |
 
-`release-files.yml` has no secret: it uses `GITHUB_TOKEN`.
+With no `release-app-client-id`, `release-files.yml` uses only `GITHUB_TOKEN`.
 
 ### Runners
 
@@ -383,6 +396,8 @@ The runners `ubicloud-standard-2` (x64) and `ubicloud-standard-2-arm` (arm64) of
 | `release-files.yml` | `contents: write` (the tags and the releases), `actions: write` (the candidates) and `pull-requests: write` (the draft). |
 
 GitHub checks the permissions of each job of the called workflow, also of the jobs that do not run. Thus the calling job of `release-docker.yml` needs the 3 permissions, also for a pull request and with no `manual-test`.
+
+With `release-app-client-id`, the token of the App pushes the tag of `release-docker.yml` and `release-files.yml`. `GITHUB_TOKEN` still creates the GitHub release. A tag of the App starts the workflows of the project that run on a push of this tag: a workflow with `on: push` and no filter, or with a filter `tags`. A tag of `GITHUB_TOKEN` starts no workflow.
 
 ## The filter of the pull requests
 
@@ -503,8 +518,9 @@ The job `promote`, `build`, `merge` or `publish` failed before the tag.
 
 1. Read the log of the failed job.
 2. If the cause is temporary (the network, the registry or GitHub), run the failed jobs again ("Re-run failed jobs").
-3. If the cause is in the workflow of the project or in owpac/actions, see [Correct a release that fails the start test](#correct-a-release-that-fails-the-start-test).
-4. If the cause is in the files of the release commit, abandon the version (see below).
+3. If GitHub refused the tag (the error has ``without `workflows` permission``), see [GitHub refuses the tag](#github-refuses-the-tag).
+4. If the cause is in the workflow of the project or in owpac/actions, see [Correct a release that fails the start test](#correct-a-release-that-fails-the-start-test).
+5. If the cause is in the files of the release commit, abandon the version (see below).
 
 To abandon the version:
 
@@ -512,6 +528,26 @@ To abandon the version:
 2. Merge this pull request. Its push releases nothing: the version of `VERSION` already has its tag.
 3. Merge the correction to `main`. `release-pr.yml` opens a new release pull request, with the same version number.
 4. Merge the new release pull request. The job `promote` replaces the image `<version>` of the abandoned release, and gives a warning.
+
+### GitHub refuses the tag
+
+The job `publish` of `release-docker.yml` (or the job `release` of `release-files.yml`) stops at the push of the tag, with this error:
+
+```text
+! [remote rejected] <version> -> <version> (refusing to allow a GitHub App to create or update workflow `.github/workflows/release.yml` without `workflows` permission)
+```
+
+GitHub compares the workflow files of a new tag with the workflow files of `main`. If they are different, GitHub refuses the tag of a GitHub App with no permission Workflows. `GITHUB_TOKEN` cannot have this permission. The API of the tags and of the releases gives the same refusal (test of 2026-12-04). Thus GitHub refuses the tag of `GITHUB_TOKEN` if a commit on `main` after the release commit changes a workflow file. For example:
+
+- a pull request of Dependabot for the actions, merged during the release
+- a correction of the release workflow of the project, or a new pin of owpac/actions (see [Correct a release that fails the start test](#correct-a-release-that-fails-the-start-test))
+
+To prevent this error, give the input `release-app-client-id` and the secret `RELEASE_APP_PRIVATE_KEY` to the release workflow (see [Call the workflows](#call-the-workflows)). The App must have the permission Workflows (read and write). Then the job pushes the tag with a token of the App. If the App does not have this permission, the step `actions/create-github-app-token` stops the job. In this case, add the permission to the App. Then accept the permission in each installation of the App.
+
+To complete a release after this error:
+
+1. Push the tag on the release commit. The error in the log gives the command: `git push origin <release commit>:refs/tags/<version>`. Use SSH, or a token with the scope `workflow`.
+2. Run the failed jobs again ("Re-run failed jobs"). The job keeps the tag, then publishes the release.
 
 ### The tag exists, with no GitHub release
 
@@ -558,6 +594,8 @@ A run of a push to `main` uses the workflow and the inputs of the pushed commit.
 2. If the cause is in the workflow of the project (for example, a variable of `container-environment`), merge the correction to `main`. Its push starts the release of the release commit again, with the corrected workflow.
 3. If the cause is in owpac/actions, update the pin of the project to a release with the correction. Merge this change to `main`. Its push uses the scripts of the new pin.
 4. If the cause is in the files of the image (the code or the `Dockerfile`), the release commit cannot pass the test. Abandon the version: see [The version has no tag](#the-version-has-no-tag).
+
+In steps 2 and 3, the change of a workflow file comes after the release commit. With no `release-app-client-id`, GitHub thus refuses the tag: see [GitHub refuses the tag](#github-refuses-the-tag).
 
 ## Switch the runners when GitHub refuses the jobs
 

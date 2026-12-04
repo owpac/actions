@@ -110,6 +110,54 @@ class PublishReleaseTest < Minitest::Test
     assert_equal [ [ "git", "rev-parse", "-q", "--verify", "refs/tags/2026.11.2" ] ], @runner.calls
   end
 
+  # The message of GitHub of 2026-12-04, when a commit on main after the release commit changes a
+  # workflow file.
+  WORKFLOWS_REFUSAL = <<~TEXT
+    To https://github.com/owpac/example
+     ! [remote rejected] 2026.11.2 -> 2026.11.2 (refusing to allow a GitHub App to create or update workflow `.github/workflows/release.yml` without `workflows` permission)
+    error: failed to push some refs to 'https://github.com/owpac/example'
+  TEXT
+
+  def test_tag_refused_for_the_permission_workflows_gives_the_recovery
+    @runner.fail([ "git", "rev-parse" ])
+    @runner.fail([ "git", "push" ], WORKFLOWS_REFUSAL)
+
+    output = standard_output do
+      assert_raises(Actions::CommandError) { PublishRelease.tag_commit("2026.11.2", "a1b2c3", run: @runner) }
+    end
+
+    assert_includes output, "::error::GitHub refused the tag 2026.11.2: a commit on main after the release commit"
+    assert_includes output, "git push origin a1b2c3:refs/tags/2026.11.2. Then run the failed jobs again."
+    assert_includes output, "give release-app-client-id and the secret RELEASE_APP_PRIVATE_KEY"
+    refute_includes output, "Tagged 2026.11.2."
+  end
+
+  def test_other_error_of_the_tag_push_stops_with_no_recovery
+    @runner.fail([ "git", "rev-parse" ])
+    @runner.fail([ "git", "push" ], "fatal: unable to access 'https://github.com/owpac/example/': Could not resolve host")
+
+    output = standard_output do
+      assert_raises(Actions::CommandError) { PublishRelease.tag_commit("2026.11.2", "a1b2c3", run: @runner) }
+    end
+
+    refute_includes output, "::error::"
+  end
+
+  def test_tag_refused_for_the_permission_workflows_stops_the_release
+    @runner.fail([ "git", "rev-parse" ])
+    @runner.fail([ "git", "push" ], WORKFLOWS_REFUSAL)
+    @runner.respond(TAG_LIST, "2026.11.1")
+
+    standard_output do
+      assert_raises(Actions::CommandError) do
+        PublishRelease.release(version: "2026.11.2", commit: "a1b2c3", image: IMAGE, repository: REPOSITORY,
+                               after_sha: "", config: CONFIG, run: @runner)
+      end
+    end
+
+    assert_empty @runner.calls_with([ "gh", "release" ])
+  end
+
   VIEW_DRAFT = [ "gh", "release", "view", "2026.11.2", "--json", "isDraft", "--jq", ".isDraft" ].freeze
   CREATE_DRAFT = [ "gh", "release", "create", "2026.11.2", "--draft", "--verify-tag", "--title", "2026.11.2", "--notes", "notes" ].freeze
   PATHS = [ "/candidate/files/app.bin", "/candidate/files/SHA256SUMS" ].freeze
