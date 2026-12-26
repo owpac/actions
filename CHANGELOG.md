@@ -2,6 +2,12 @@
 
 The changes of each release of owpac/actions. The workflow release-pr writes this file.
 
+## [v2026.12.6](https://github.com/owpac/actions/releases/tag/2026.12.6)
+
+### Features
+
+- fix the security advisories of the gems each day, and merge the security updates of Dependabot ([#26](https://github.com/owpac/actions/pull/26))
+
 ## [v2026.12.5](https://github.com/owpac/actions/releases/tag/2026.12.5)
 
 ### Bug fixes
