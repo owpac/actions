@@ -55,6 +55,9 @@
 # or the commit of owpac/actions for a release that failed. A new run of the failed jobs keeps the
 # workflow of its run. The README of owpac/actions gives the procedures to recover a release.
 #
+# The job result always runs, and fails if another job failed: the ruleset of the default branch of
+# the project requires this check ("release / result" for a job release of the project).
+#
 # The job that calls this workflow gives the permissions contents: write, packages: write and
 # pull-requests: write.
 name: release-docker
@@ -566,3 +569,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ needs.version.outputs.key }}
         run: ruby .owpac-actions/release/scripts/delete_candidates.rb
+
+  # One check for the ruleset of the default branch: "<job of the project> / result". GitHub gives
+  # the check name "build amd64" only to a build that runs. A skipped build gets the check name
+  # "build ${{ matrix.arch }}": a required check "build amd64" then blocks each pull request that
+  # changes no file of the image. This job always runs, with the same name. It fails if a job of
+  # the workflow failed or was cancelled. Thus the auto-merge of a pull request that changes
+  # Gemfile.lock waits for the builds and the start test of the image.
+  result:
+    needs: [version, promote, draft, build, merge, publish, latest, cleanup]
+    if: always()
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check the result of the jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null

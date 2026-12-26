@@ -3,7 +3,8 @@
 # The workflows give the values in environment variables, and read the results in the file
 # GITHUB_OUTPUT. The scripts run the commands git, gh and docker with Actions.run: the tests give
 # a fake runner in its place. The scripts use only the standard library of Ruby 3.2, the Ruby of
-# the runners.
+# the runners. The job audit of bundler-audit-fix.yml loads this file with the Ruby of the project:
+# Ruby 3.2 or later.
 require "open3"
 
 # Ruby keeps the output of a pipe in a buffer. In GitHub Actions, the standard output is a pipe,
@@ -60,6 +61,29 @@ module Actions
   # The items that are more than one time in list.
   def duplicates(list)
     list.tally.select { |_item, count| count > 1 }.keys
+  end
+
+  # The name of the bot user of a GitHub App: the author of its commits.
+  def app_bot(app_slug)
+    "#{app_slug}[bot]"
+  end
+
+  # Gives the next commits of the checkout the name of the bot user of a GitHub App, and its
+  # noreply address with the ID of the bot user: GitHub then shows the avatar of the App.
+  def use_app_identity(app_slug, run:)
+    bot = app_bot(app_slug)
+    bot_id = run.call([ "gh", "api", "users/#{app_slug}%5Bbot%5D", "--jq", ".id" ])
+    run.call([ "git", "config", "user.name", bot ])
+    run.call([ "git", "config", "user.email", "#{bot_id}+#{bot}@users.noreply.github.com" ])
+  end
+
+  # The number of the open pull request from branch to base, or an empty text. A pull request from a
+  # fork can also have a branch with this name: the scripts never edit it.
+  def open_pull_request_number(branch, base:, run:)
+    run.call([
+      "gh", "pr", "list", "--head", branch, "--base", base, "--state", "open",
+      "--json", "number,isCrossRepository", "--jq", "map(select(.isCrossRepository | not)) | .[0].number // empty"
+    ])
   end
 
   # Adds Markdown to the summary of the job, if the workflow gives GITHUB_STEP_SUMMARY.
