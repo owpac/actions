@@ -62,6 +62,15 @@ module Actions
     list.tally.select { |_item, count| count > 1 }.keys
   end
 
+  # Gives the next commits of the checkout the name of the bot user of a GitHub App, and its
+  # noreply address with the ID of the bot user: GitHub then shows the avatar of the App.
+  def use_app_identity(app_slug, run:)
+    bot = "#{app_slug}[bot]"
+    bot_id = run.call([ "gh", "api", "users/#{app_slug}%5Bbot%5D", "--jq", ".id" ])
+    run.call([ "git", "config", "user.name", bot ])
+    run.call([ "git", "config", "user.email", "#{bot_id}+#{bot}@users.noreply.github.com" ])
+  end
+
   # Adds Markdown to the summary of the job, if the workflow gives GITHUB_STEP_SUMMARY.
   def write_summary(markdown)
     path = ENV.fetch("GITHUB_STEP_SUMMARY", "")

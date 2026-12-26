@@ -136,12 +136,7 @@ module ReleasePr
   # Commits VERSION, CHANGELOG.md and the other files of the version, then pushes the branch
   # release.
   def push_release_branch(version, version_paths, run:)
-    # The noreply address with the ID of the bot user: GitHub shows the avatar of the App.
-    app_slug = Actions.read_environment("APP_SLUG")
-    bot = "#{app_slug}[bot]"
-    bot_id = run.call([ "gh", "api", "users/#{app_slug}%5Bbot%5D", "--jq", ".id" ])
-    run.call([ "git", "config", "user.name", bot ])
-    run.call([ "git", "config", "user.email", "#{bot_id}+#{bot}@users.noreply.github.com" ])
+    Actions.use_app_identity(Actions.read_environment("APP_SLUG"), run: run)
     run.call([ "git", "checkout", "--quiet", "-B", RELEASE_BRANCH ])
     run.call([ "git", "add", *VersionFiles::RELEASE_FILES, *version_paths ])
     run.call([ "git", "commit", "--quiet", "-m", "#{RELEASE_COMMIT_PREFIX}#{version}" ])
