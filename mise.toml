@@ -1,5 +1,6 @@
-# The tools of the local checks and of the job rubocop. The workflows run the scripts (release/ and
-# runner/) with the Ruby of the runners (3.2).
+# The tools of the local checks and of the job rubocop. The workflows run the scripts (release/,
+# runner/, apt-install/ and dependency/) with the Ruby of the runners (3.2). The job audit of
+# bundler-audit-fix.yml runs with the Ruby of the project: 3.2 or later.
 [tools]
 ruby = "4.0.10"
 actionlint = "1.7.12"

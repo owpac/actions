@@ -1,6 +1,6 @@
 # owpac/actions
 
-Reusable GitHub Actions workflows for the releases of a project, and for the runners of its jobs, and an action that installs apt packages with a cache and a time limit. One update of this repository serves all the projects that call it.
+Reusable GitHub Actions workflows for the releases of a project, for the runners of its jobs and for the security fixes of its dependencies, and an action that installs apt packages with a cache and a time limit. One update of this repository serves all the projects that call it.
 
 The workflows give these releases:
 
@@ -18,8 +18,10 @@ The workflows give these releases:
 | [`release-files.yml`](.github/workflows/release-files.yml) | Builds the files of a project with its own build action, then releases the same files. See [Release files](#release-files). |
 | [`runner-switch.yml`](.github/workflows/runner-switch.yml) | Moves the Linux jobs of a private project to Ubicloud when GitHub refuses them for the billing, then back to GitHub. See [Switch the runners when GitHub refuses the jobs](#switch-the-runners-when-github-refuses-the-jobs). |
 | [`apt-install`](apt-install/action.yml) | Installs apt packages in a job of a project, with a cache, a time limit and new attempts for each download. See [Install apt packages](#install-apt-packages). |
+| [`bundler-audit-fix.yml`](.github/workflows/bundler-audit-fix.yml) | Each day, updates the gems with a security advisory of ruby-advisory-db, and opens a pull request with auto-merge. See [Fix the security advisories of the gems](#fix-the-security-advisories-of-the-gems). |
+| [`dependabot-merge.yml`](.github/workflows/dependabot-merge.yml) | Enables the auto-merge of the security updates of Dependabot. See [Merge the security updates of Dependabot](#merge-the-security-updates-of-dependabot). |
 
-The Ruby scripts of [`release/scripts`](release/scripts), [`runner/scripts`](runner/scripts) and [`apt-install/scripts`](apt-install/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the runners (3.2). Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow. [`release/README.md`](release/README.md) tells how the jobs and the scripts work.
+The Ruby scripts of [`release/scripts`](release/scripts), [`runner/scripts`](runner/scripts), [`apt-install/scripts`](apt-install/scripts) and [`dependency/scripts`](dependency/scripts) do the work of each job. They use only the standard library of Ruby, and the Ruby of the runners (3.2). The job `audit` of `bundler-audit-fix.yml` is the exception: it uses the Ruby of the project (3.2 or later), and Bundler. Each job loads the scripts of the commit of its workflow: the scripts always have the version of the workflow. [`release/README.md`](release/README.md) tells how the jobs and the scripts work.
 
 ## How a release works
 
@@ -161,6 +163,8 @@ For a Rails project with SQLite, change the block `with`:
 ```
 
 Do not add a filter `paths` to `release.yml`: the workflow starts for each pull request, and its job `version` filters the files (see [The filter of the pull requests](#the-filter-of-the-pull-requests)).
+
+Add the check `release / result` to the ruleset of `main`. The job `result` of `release-docker.yml` always runs, and fails if a build or another job fails. Thus GitHub refuses the merge of a pull request during the build of its image, also an auto-merge. The name of the check is `<job of the project> / result`: `release / result` for the job `release` of the examples. Do not require the checks `build amd64` and `build arm64`. If a pull request changes no file of the image, these checks have the name `build ${{ matrix.arch }}`, and the pull request waits for them.
 
 Do not add a block `concurrency` to the workflows of the project. The reusable workflows have their own groups. If the workflow of the project has the same group, GitHub cancels the run (deadlock).
 
@@ -398,6 +402,8 @@ The runners `ubicloud-standard-2` (x64) and `ubicloud-standard-2-arm` (arm64) of
 | `release-merge.yml` | `contents: read`. The token of the App does the work. |
 | `release-docker.yml` | `contents: write` (the tags and the releases), `packages: write` (the images) and `pull-requests: write` (the draft). |
 | `release-files.yml` | `contents: write` (the tags and the releases), `actions: write` (the candidates) and `pull-requests: write` (the draft). |
+| `bundler-audit-fix.yml` | `contents: read`. The token of the App does the work. |
+| `dependabot-merge.yml` | `contents: write` and `pull-requests: write`: `GITHUB_TOKEN` enables the auto-merge. |
 
 GitHub checks the permissions of each job of the called workflow, also of the jobs that do not run. Thus the calling job of `release-docker.yml` needs the 3 permissions, also for a pull request and with no `manual-test`.
 
@@ -480,7 +486,7 @@ Give `manual-test: true` to `release-pr.yml` and to the release workflow (`relea
 
 A commit that keeps the key gives no build, and the pull request keeps its state. The summary of the job `version` then gives the candidate.
 
-Add the check of the workflow `release` to the ruleset of `main`. Then GitHub refuses a merge of the release pull request during a build.
+Add a check of the workflow `release` to the ruleset of `main`, for example `release / result` of `release-docker.yml` (see [Call the workflows](#call-the-workflows)). Then GitHub refuses a merge of the release pull request during a build.
 
 ## The start test
 
@@ -764,6 +770,135 @@ jobs:
 
 The runner must have apt, root or `sudo` with no password, and Ruby 3.2 or later: the Ubuntu runners of GitHub and of Ubicloud have them. The action uses the Ruby of the image of the runner: put the step before or after `ruby/setup-ruby`. A job in a container (`container:`) must have Ruby in its image. The action keeps the files in `/var/cache/apt-install`.
 
+## Fix the security advisories of the gems
+
+bundler-audit compares the gems of `Gemfile.lock` with [ruby-advisory-db](https://github.com/rubysec/ruby-advisory-db). GitHub imports this database into its advisory database with a delay. During this delay, Dependabot opens no pull request. But the check bundler-audit of the project fails in each pull request, also in a pull request that changes no gem.
+
+[`bundler-audit-fix.yml`](.github/workflows/bundler-audit-fix.yml) opens the pull request of the fix each day:
+
+1. The job `audit` runs bundler-audit on `Gemfile.lock` of the default branch, with the last ruby-advisory-db and the ignore file of the project.
+2. For the gems with an advisory, the job runs `bundle lock --update <gems> --conservative`: first with `--patch --strict`, then with `--minor --strict`, then with no level. After each level, it runs bundler-audit again. The next level updates only the gems that still have an advisory. Thus each gem gets the update of the lowest level that removes its advisories: the last version of this level.
+3. The job `pull-request` writes the branch `bundler-audit-fix` again from the audited commit, with the new `Gemfile.lock`. It opens or updates the pull request, for example `fix(deps): update puma from 8.1.2 to 8.2.1 for 5 security advisories`. Then it enables the auto-merge (squash).
+4. GitHub merges the pull request after the required checks of the ruleset.
+
+- If the branch is already the audited commit with the same `Gemfile.lock`, the job does not push: the checks do not start again. After a new commit on the default branch, the job writes the branch again.
+- If the default branch has no advisory, the job closes the pull request and deletes its branch. If a person changed the branch, the job keeps it.
+- If an update removes no advisory, the job opens no pull request. It closes the pull request of an older commit.
+- If a person adds a commit to the branch `bundler-audit-fix`, the job does not push, to keep this commit. The run fails: merge or close the pull request yourself, then delete the branch. Do not update the branch with the button of GitHub: the button adds a commit of a person. The next run writes the branch again from the default branch.
+- If the pull request is open for more than 3 days, the run fails. For example, a check fails with the new version. Read the checks of the pull request, then merge or close it yourself.
+- The job `audit` runs bundler-audit, Bundler and the `Gemfile` with no token of the App. The job `pull-request` reads the changed versions from the 2 `Gemfile.lock` files: the file of the audited commit and the file of the job `audit`. It refuses other sources, other dependencies, other git revisions, an older version (also on one platform) or a new gem. It uses `result.json` of the job `audit` only for the state and the text of the pull request.
+
+### Prepare the project for the fixes
+
+1. Use the GitHub App of the releases (see [Prepare the project](#prepare-the-project)). The workflow needs the permissions Contents (read and write) and Pull requests (read and write). A pull request of `GITHUB_TOKEN` starts no check.
+2. Add the gem `bundler-audit` to the `Gemfile`. The workflow installs the version of `Gemfile.lock`.
+3. Give the Ruby of the project, 3.2 or later, in `.ruby-version`, `.tool-versions` or `mise.toml`. `bundle lock` resolves the gems for this Ruby.
+4. In the settings of the repository, enable Allow auto-merge and the squash merge.
+5. In the ruleset of the default branch, require the checks that test a fix: the check that runs bundler-audit (for example `scan_ruby`) and the tests. With `release-docker.yml`, also require `release / result` (see [Call the workflows](#call-the-workflows)). `release-files.yml` has no job `result`. Without a required check, the workflow does not merge the pull request: GitHub can merge it before the checks start. The workflow reads the rulesets, not the rules of the classic branch protection.
+
+Keep bundler-audit in a required check: then no gem with a known advisory goes into the default branch. A new advisory blocks the other pull requests until the next run of the workflow and the merge of its pull request. To fix it sooner, start the workflow by hand: `gh workflow run bundler-audit-fix`.
+
+### Call bundler-audit-fix.yml
+
+`.github/workflows/bundler-audit-fix.yml` of the project:
+
+```yaml
+name: bundler-audit-fix
+
+on:
+  schedule:
+    - cron: "37 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundler-audit-fix:
+    uses: owpac/actions/.github/workflows/bundler-audit-fix.yml@<commit of the tag> # <version>
+    with:
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      runner-x64: ${{ vars.RUNNER_X64 || 'ubuntu-24.04' }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+```
+
+| Input or secret | Default | Use |
+|-----------------|---------|-----|
+| `release-app-client-id` | required | The client ID of the GitHub App. |
+| `audit-config` | `config/bundler-audit.yml` | The ignore file of bundler-audit: the file of the check bundler-audit of the project. A missing file ignores no advisory. |
+| `runner-x64` | `ubuntu-24.04` | The runner of the jobs. |
+| secret `RELEASE_APP_PRIVATE_KEY` | required | A private key of the GitHub App. |
+
+The calling job needs `contents: read`: the token of the App does the work. Do not add a block `concurrency` with the group `bundler-audit-fix` to the workflow of the project.
+
+### When an advisory stays
+
+The run fails in these cases. The summary of the run and the pull request give the advisories that stay.
+
+- No version of the gem removes the advisory.
+- The `Gemfile` blocks the version that removes the advisory, for example `gem "rack", "~> 2.2"`.
+- The fix needs a newer version of a shared dependency: `--conservative` keeps the shared dependencies.
+- A source of `Gemfile.lock` uses `http://` or `git://`.
+
+Then do one of these changes in a pull request:
+
+- Change the `Gemfile`, then run `bundle update <gem>`.
+- Add the advisory to the ignore file, with the reason in a comment. bundler-audit then ignores it, also in the check of the project.
+
+Each daily run fails until this change. GitHub sends the notification of a failed scheduled run to the person who last changed the cron of the workflow.
+
+### The limits of the fixes
+
+- The workflow updates only `Gemfile.lock` at the root of the repository.
+- The workflow gives no credentials to `bundle lock`: a gem from a private source stops the job `audit`.
+- If the fix adds a new gem, for example a new dependency of the updated gem, the job `pull-request` refuses it. Update the gem by hand: `bundle update <gem> --conservative`.
+- If the project uses a Ruby that the ruby/setup-ruby of owpac/actions does not know, the job `audit` fails. A newer release of owpac/actions gives a newer ruby/setup-ruby.
+
+## Merge the security updates of Dependabot
+
+[`dependabot-merge.yml`](.github/workflows/dependabot-merge.yml) enables the auto-merge of the pull requests of Dependabot that fix security advisories:
+
+1. `dependabot/fetch-metadata` reads the updated dependencies of the pull request. It refuses a first commit of another author. The workflow also refuses a pull request with more than one commit: `dependabot/fetch-metadata` examines only the first commit. In these cases, the workflow removes the auto-merge of an earlier run, and fails.
+2. For each dependency, the workflow reads the global advisory database of GitHub (`GET /advisories`): the advisories of the old version, and the advisories of the new version. The dependency fixes an advisory if an advisory affects the old version and not the new version.
+3. If each dependency fixes an advisory with an update type of the input `security-update-types`, the workflow enables the auto-merge (squash). If not, it removes an auto-merge that an earlier run enabled. It keeps an auto-merge that a person enabled.
+
+- By default, a security update to a new major version waits for a person. A new major version can change behaviors that the tests do not examine, and the next release then deploys it with no person. To merge these updates, add `version-update:semver-major` to `security-update-types`.
+- A group of Dependabot gets the auto-merge only if each dependency of the group fixes an advisory. The input `update-types` adds other updates, for example `version-update:semver-patch`.
+- In doubt, the dependency fixes no advisory: no version in the metadata, or an ecosystem that the workflow does not know. The workflow knows the ecosystems `bundler`, `cargo`, `github_actions`, `npm_and_yarn`, `pip` and `uv`. If the API gives an error, the run fails: start it again.
+- Only the last run of a pull request continues: a new commit cancels the older run.
+- Do not update the branch of a pull request of Dependabot with the button of GitHub: the pull request then has 2 commits, and the workflow refuses it. Comment `@dependabot rebase` on the pull request.
+- The repository needs the settings of [Prepare the project for the fixes](#prepare-the-project-for-the-fixes): Allow auto-merge, and the required checks in a ruleset.
+
+`.github/workflows/dependabot-merge.yml` of the project:
+
+```yaml
+name: dependabot-merge
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dependabot-merge:
+    uses: owpac/actions/.github/workflows/dependabot-merge.yml@<commit of the tag> # <version>
+    permissions:
+      contents: write
+      pull-requests: write
+```
+
+| Input | Default | Use |
+|-------|---------|-----|
+| `security-update-types` | `version-update:semver-patch` and `version-update:semver-minor` | The security updates to merge, one update type on each line: `version-update:semver-patch`, `version-update:semver-minor` or `version-update:semver-major`. |
+| `update-types` | empty | The other updates to merge, one update type on each line, with the same values. Empty: only the security updates. |
+| `runner-x64` | `ubuntu-24.04` | The runner of the job. |
+
+- A run of Dependabot gets only the secrets of Dependabot, not the secrets of Actions. Thus the workflow uses `GITHUB_TOKEN`, with the permissions of the calling job.
+- A merge of `GITHUB_TOKEN` starts no workflow on the push to the default branch. The next daily run of `release-pr.yml` updates the release pull request.
+- The workflow does no checkout of the pull request: no code of the pull request runs.
+
 ## The compatibility of the inputs
 
 The projects pin a commit of owpac/actions. Thus a project gets a change only when it updates its pin. Obey these rules for each change of an input:
@@ -784,6 +919,7 @@ Run the checks of the CI locally:
 docker run --rm -v "$PWD:/w:ro" -w /w/release ruby:3.2 ruby -Iscripts -Itest -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
 docker run --rm -v "$PWD:/w:ro" -w /w/runner ruby:3.2 ruby -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
 docker run --rm -v "$PWD:/w:ro" -w /w/apt-install ruby:3.2 ruby -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
+docker run --rm -v "$PWD:/w:ro" -w /w/dependency ruby:3.2 ruby -e 'Dir.glob("test/*_test.rb").sort.each { |file| require File.expand_path(file) }'
 # The test of the template, with the git-cliff of mise.toml.
 (cd release && mise exec -- ruby -Iscripts -Itest test/cliff_render_test.rb)
 # The lint of the scripts, with the Ruby of mise.toml.
@@ -792,7 +928,7 @@ bundle exec rubocop
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
 ```
 
-The workflow [`test.yml`](.github/workflows/test.yml) runs these checks for each pull request. It also calls `release-docker.yml` with a minimal image ([`release/test/fixtures/docker`](release/test/fixtures/docker)): one time with PostgreSQL, one time with SQLite, with `check-only`. It calls `release-files.yml` with a minimal build action ([`release/test/fixtures/files`](release/test/fixtures/files)), with `check-only`: one time on an x64 runner and an arm64 runner, one time with the default build. It runs `apt-install` on Ubuntu 24.04 and on `ubuntu-latest`, two times on each: one time with 2 small packages, one time with a source that never answers. The second time, `apt-get update` must stop after its attempts, and the action must continue with the lists of the first time. Then a new runner of each image installs the 2 packages from the cache, with no download.
+The workflow [`test.yml`](.github/workflows/test.yml) runs these checks for each pull request. It also calls `release-docker.yml` with a minimal image ([`release/test/fixtures/docker`](release/test/fixtures/docker)): one time with PostgreSQL, one time with SQLite, with `check-only`. It calls `release-files.yml` with a minimal build action ([`release/test/fixtures/files`](release/test/fixtures/files)), with `check-only`: one time on an x64 runner and an arm64 runner, one time with the default build. It runs `apt-install` on Ubuntu 24.04 and on `ubuntu-latest`, two times on each: one time with 2 small packages, one time with a source that never answers. The second time, `apt-get update` must stop after its attempts, and the action must continue with the lists of the first time. Then a new runner of each image installs the 2 packages from the cache, with no download. It runs the job `audit` of `bundler-audit-fix.yml` with Ruby 3.2 and Ruby 4.0 on a project with rack 3.0.0, which the job makes: a `Gemfile.lock` with advisories in this public repository gives alerts of Dependabot.
 
 owpac/actions releases itself with its own workflows: `self-release-pr.yml` and `self-release-merge.yml` call `release-pr.yml` and `release-merge.yml`. `self-release.yml` tags the release commit and publishes a GitHub release, with no image.
 

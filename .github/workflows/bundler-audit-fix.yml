@@ -1,0 +1,165 @@
+# Fix the security advisories of the gems of a Ruby project, each day: a reusable workflow.
+#
+# bundler-audit reads ruby-advisory-db. GitHub imports this database into its advisory database
+# with a delay: during this delay, Dependabot opens no pull request, but the check bundler-audit
+# of the project fails in each pull request. This workflow opens the pull request of the fix:
+#
+#   1. The job audit runs bundler-audit on Gemfile.lock of the default branch. For the gems with
+#      an advisory, it runs bundle lock --update <gems> --conservative: first with --patch --strict,
+#      then with --minor --strict, then with no level. After each level, it runs bundler-audit
+#      again. It gives result.json and the new Gemfile.lock to the job pull-request (an artifact).
+#   2. The job pull-request writes the branch bundler-audit-fix again from the audited commit, with
+#      the new Gemfile.lock, and opens or updates its pull request. Then it enables the auto-merge
+#      (squash): GitHub merges the pull request after the required checks of the ruleset. If the
+#      default branch has no advisory now, the job closes the pull request.
+#
+# The job audit runs the code of third parties: bundler-audit, Bundler and the Gemfile. Thus it
+# has no token of the App, and its GITHUB_TOKEN can only read. The job pull-request runs on a new
+# runner, and uses the artifact with care. It reads the changed versions from the 2 Gemfile.lock
+# files, and refuses other sources, other dependencies, new gems and older versions. It uses
+# result.json only for the state and the text of the pull request.
+#
+# The job pull-request uses the token of a GitHub App: GitHub starts the checks of its pull
+# request, like for a person. A pull request of GITHUB_TOKEN starts no workflow. The project gives
+# the client ID of the App (input release-app-client-id) and a private key of the App (secret
+# RELEASE_APP_PRIVATE_KEY). The workflow of the project must have no concurrency block with the
+# group bundler-audit-fix: GitHub then cancels the run (deadlock).
+#
+# The run fails if an advisory stays: no version removes it, or the Gemfile or a shared dependency
+# blocks the version. Then add the advisory to the ignore file of bundler-audit, or change the
+# Gemfile. The run also fails if the fix waits for a person: a person changed the branch, or the
+# pull request is open for more than 3 days. The README of owpac/actions gives the settings of the
+# project.
+name: bundler-audit-fix
+
+on:
+  workflow_call:
+    inputs:
+      release-app-client-id:
+        description: The client ID of the GitHub App of the releases.
+        type: string
+        required: true
+      audit-config:
+        description: >-
+          The ignore file of bundler-audit, relative to the root of the repository: the file of the check bundler-audit of
+          the project. A missing file ignores no advisory.
+        type: string
+        default: config/bundler-audit.yml
+      runner-x64:
+        description: The runner of the jobs (Ubuntu 24.04 with Ruby 3.2).
+        type: string
+        default: ubuntu-24.04
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: A private key of the GitHub App of the releases.
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bundler-audit-fix
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      default-branch: ${{ steps.default-branch.outputs.name }}
+      commit: ${{ steps.commit.outputs.sha }}
+    steps:
+      # A manual run can start on another branch: the job always audits the default branch.
+      - name: Find the default branch
+        id: default-branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          name="$(gh api "repos/$REPOSITORY" --jq .default_branch)"
+          test -n "$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.default-branch.outputs.name }}
+          persist-credentials: false
+      # The job pull-request writes the branch from this commit: a newer commit of the default
+      # branch can have another Gemfile.lock.
+      - name: Keep the audited commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # The scripts of the commit of this workflow. Do the checkout of the project first: a
+      # checkout at the root of the workspace empties the folder.
+      - &load-scripts
+        name: Load the scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .owpac-actions
+          persist-credentials: false
+      # With an empty ref, actions/checkout gives the default branch, with no error.
+      - &check-scripts
+        name: Check the commit of the scripts
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          scripts_sha="$(git -C .owpac-actions rev-parse HEAD)"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$scripts_sha" != "$WORKFLOW_SHA" ]; then
+            echo "::error::The scripts are at $scripts_sha, not at the commit of the workflow (\"$WORKFLOW_SHA\")."
+            exit 1
+          fi
+      # The Ruby of the project (.ruby-version, .tool-versions or mise.toml) and the Bundler of
+      # Gemfile.lock: bundle lock resolves the gems for this Ruby. No bundler-cache: it sets the
+      # mode deployment of Bundler, and bundle lock --update then fails. A Ruby that this version
+      # of ruby/setup-ruby does not know needs a release of owpac/actions with a newer version.
+      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
+      - name: Update the gems with an advisory
+        env:
+          AUDIT_CONFIG: ${{ inputs.audit-config }}
+          RESULT_DIRECTORY: ${{ runner.temp }}/bundler-audit-fix
+        run: ruby .owpac-actions/dependency/scripts/bundler_audit_fix.rb
+      # overwrite: a new run of all the jobs uploads the files again.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundler-audit-fix
+          path: ${{ runner.temp }}/bundler-audit-fix
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  pull-request:
+    needs: audit
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 10
+    steps:
+      # A token of 1 hour for this repository: push the branch, open the pull request and enable
+      # its auto-merge.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ inputs.release-app-client-id }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # git push uses the token of the App. After this checkout, only the scripts of owpac/actions
+      # run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.audit.outputs.commit }}
+          token: ${{ steps.app-token.outputs.token }}
+      - *load-scripts
+      - *check-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundler-audit-fix
+          path: ${{ runner.temp }}/bundler-audit-fix
+      - name: Update the pull request of the fix
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          DEFAULT_BRANCH: ${{ needs.audit.outputs.default-branch }}
+          RESULT_DIRECTORY: ${{ runner.temp }}/bundler-audit-fix
+        run: ruby .owpac-actions/dependency/scripts/bundler_audit_pull_request.rb

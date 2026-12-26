@@ -101,13 +101,9 @@ module ReleasePr
     "#{lines.join("\n")}\n"
   end
 
-  # The number of the open release pull request, or an empty text. A pull request from a fork can
-  # also have a branch named release: the script never edits it.
+  # The number of the open release pull request, or an empty text.
   def open_pull_request_number(run:)
-    run.call([
-      "gh", "pr", "list", "--head", RELEASE_BRANCH, "--base", "main", "--state", "open",
-      "--json", "number,isCrossRepository", "--jq", "map(select(.isCrossRepository | not)) | .[0].number // empty"
-    ])
+    Actions.open_pull_request_number(RELEASE_BRANCH, base: "main", run: run)
   end
 
   # True if the branch release already releases this version, and its pull request is open: the

@@ -1,0 +1,102 @@
+# Enable the auto-merge of the security updates of Dependabot: a reusable workflow.
+#
+# The project calls this workflow for each pull request (on: pull_request). The job runs only for
+# a pull request of Dependabot in the repository. dependabot/fetch-metadata reads the updated
+# dependencies, and refuses a first commit of another author. dependabot_merge.rb refuses a pull
+# request with more than one commit. In these cases, the job removes the auto-merge of an earlier
+# run, and fails. Then dependabot_merge.rb reads the global advisory database of GitHub: a
+# dependency fixes an advisory if an advisory affects its old version and not its new version.
+#
+# The job enables the auto-merge (squash) if each dependency fixes an advisory with an update type
+# of the input security-update-types (patch and minor by default), or has an update type of the
+# input update-types. GitHub then merges the pull request after the required checks of the
+# ruleset. If not, the job removes an auto-merge that an earlier run enabled. Only the last run of
+# a pull request continues: a new commit cancels the older run.
+#
+# A run of Dependabot gets only the secrets of Dependabot: the job uses GITHUB_TOKEN, with the
+# permissions contents: write and pull-requests: write of the calling job. A merge of GITHUB_TOKEN
+# starts no workflow on the push to the default branch: the next daily run of release-pr.yml
+# updates the release pull request. The job does no checkout of the pull request: no code of the
+# pull request runs.
+name: dependabot-merge
+
+on:
+  workflow_call:
+    inputs:
+      security-update-types:
+        description: >-
+          The security updates to merge, one update type on each line: version-update:semver-patch,
+          version-update:semver-minor or version-update:semver-major. By default, a security update to a new major
+          version waits for a person.
+        type: string
+        default: |
+          version-update:semver-patch
+          version-update:semver-minor
+      update-types:
+        description: >-
+          The other updates to merge, one update type on each line, with the same values. Empty: only the security
+          updates.
+        type: string
+        default: ""
+      runner-x64:
+        description: The runner of the job (Ubuntu 24.04 with Ruby 3.2).
+        type: string
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ inputs.runner-x64 }}
+    timeout-minutes: 5
+    # An older run cannot remove the auto-merge that the run of a newer commit enabled.
+    concurrency:
+      group: dependabot-merge-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # If the action refuses the pull request, the script removes the auto-merge of an earlier
+      # run, then fails. The action examines only the first commit: the script examines the number
+      # of commits.
+      - name: Read the metadata of the update
+        id: metadata
+        continue-on-error: true
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      # The scripts of the commit of this workflow.
+      - name: Load the scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .owpac-actions
+          persist-credentials: false
+      # With an empty ref, actions/checkout gives the default branch, with no error.
+      - name: Check the commit of the scripts
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          scripts_sha="$(git -C .owpac-actions rev-parse HEAD)"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$scripts_sha" != "$WORKFLOW_SHA" ]; then
+            echo "::error::The scripts are at $scripts_sha, not at the commit of the workflow (\"$WORKFLOW_SHA\")."
+            exit 1
+          fi
+      - name: Enable the auto-merge of a security update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+          METADATA_OUTCOME: ${{ steps.metadata.outcome }}
+          UPDATED_DEPENDENCIES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+          SECURITY_UPDATE_TYPES: ${{ inputs.security-update-types }}
+          UPDATE_TYPES: ${{ inputs.update-types }}
+        run: ruby .owpac-actions/dependency/scripts/dependabot_merge.rb
