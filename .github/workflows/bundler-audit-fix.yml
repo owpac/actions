@@ -115,7 +115,7 @@ jobs:
       # Gemfile.lock: bundle lock resolves the gems for this Ruby. No bundler-cache: it sets the
       # mode deployment of Bundler, and bundle lock --update then fails. A Ruby that this version
       # of ruby/setup-ruby does not know needs a release of owpac/actions with a newer version.
-      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
       - name: Update the gems with an advisory
         env:
           AUDIT_CONFIG: ${{ inputs.audit-config }}
